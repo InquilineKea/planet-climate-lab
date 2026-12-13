@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aquaplanet Climate Simulator</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Aquaplanet Climate Simulator</h1>
+  <p>Coupled atmosphere, ocean and sea-ice energy balance model. Ocean heat transport responds to basin geometry and is fitted to
+  the coupled GCM experiments of <a href="https://doi.org/10.1175/2008JAS2680.1" target="_blank" rel="noopener">Enderton &amp; Marshall (2009)</a>.</p>
+</header>
+<main>
+  <section class="panel controls">
+    <h2>Continents</h2>
+    <label>Configuration
+      <select id="preset"></select>
+    </label>
+    <p id="presetDesc" class="hint"></p>
+    <div class="row">
+      <span class="lbl">Paint</span>
+      <div class="seg" id="brush">
+        <button data-v="-1" class="on">Off</button>
+        <button data-v="1">Land</button>
+        <button data-v="0">Ocean</button>
+        <button data-v="2">Ridge</button>
+      </div>
+    </div>
+    <label>Brush size <input type="range" id="brushSize" min="1" max="6" value="2"><output id="brushSizeO"></output></label>
+    <p class="hint">Land has its own heat capacity and albedo. A ridge is a submerged barrier, as in E&amp;M: it blocks zonal ocean flow but the surface stays ocean.</p>
+
+    <h2>Forcing</h2>
+    <label>CO₂ (× reference) <input type="range" id="co2" min="-3" max="4" step="0.25" value="0"><output id="co2O"></output></label>
+    <label>Solar constant (%) <input type="range" id="solar" min="85" max="110" step="0.5" value="100"><output id="solarO"></output></label>
+    <label>Obliquity (°) <input type="range" id="obl" min="0" max="90" step="0.5" value="23.5"><output id="oblO"></output></label>
+    <label>Ocean heat transport (×) <input type="range" id="oht" min="0" max="2" step="0.05" value="1"><output id="ohtO"></output></label>
+    <label>Initial state
+      <select id="init"><option value="warm">Warm, ice free</option><option value="cold">Cold, large ice caps</option><option value="snowball">Snowball</option></select>
+    </label>
+    <label>Years to run <input type="number" id="years" min="5" max="500" value="60"></label>
+    <div class="row buttons">
+      <button id="run" class="primary">Run</button>
+      <button id="stop" disabled>Stop</button>
+      <button id="pin" disabled title="Keep this run as dashed lines in the charts">Keep as reference</button>
+    </div>
+    <div id="progress"><div id="bar"></div></div>
+    <p id="status" class="hint">Ready.</p>
+    <button id="csv" disabled>Download zonal means (CSV)</button>
+  </section>
+
+  <section class="panel mapwrap">
+    <div class="row maphead">
+      <h2>Map</h2>
+      <div class="seg" id="field">
+        <button data-v="geo">Geography</button>
+        <button data-v="Ts" class="on">Surface T</button>
+        <button data-v="Ta">Air T</button>
+        <button data-v="range">Seasonal range</button>
+      </div>
+    </div>
+    <canvas id="map" width="864" height="432"></canvas>
+    <canvas id="legend" width="864" height="34"></canvas>
+    <div id="stats" class="stats"></div>
+  </section>
+
+  <section class="panel charts">
+    <div class="chart"><h3>Zonal-mean surface air temperature (°C)</h3><canvas id="cT" width="560" height="250"></canvas></div>
+    <div class="chart"><h3>Northward heat transport (PW)</h3><canvas id="cH" width="560" height="250"></canvas></div>
+    <div class="chart"><h3>Sea-ice fraction and planetary albedo</h3><canvas id="cI" width="560" height="250"></canvas></div>
+    <div class="chart"><h3>Total heat transport budget (Stone 1978; E&amp;M Table 1)</h3><div id="stone"></div></div>
+  </section>
+</main>
+<footer>
+  <p><b>What this is.</b> A seasonal energy balance model on a 5° grid, not a GCM. The four E&amp;M geometries (Aqua, Ridge, EqPas, Drake) are the calibration set;
+  markers in the charts are the values reported in their paper. Other configurations are extrapolations of the same rules: tropical wind-driven cells everywhere,
+  gyres and deep overturning only at latitudes where a meridional barrier blocks zonal flow. No topography, land ice sheets, or clouds that respond to circulation.
+  Past continental positions come from the Merdith et al. (2021) plate model; set CO<sub>2</sub> and the solar constant yourself.</p>
+</footer>
+<script src="model.js"></script>
+<script src="presets.js"></script>
+<script src="masks.js"></script>
+<script src="em2009.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

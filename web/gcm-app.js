@@ -1,0 +1,536 @@
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const GRIDS = { 36: [36, 72], 48: [48, 96], 64: [64, 128], 96: [96, 144] };
+  const QS = new URLSearchParams(location.search), RES = GRIDS[QS.get('res')] ? +QS.get('res') : 36;
+  const NLEV = [2, 4, 8, 12, 16, 20].includes(+QS.get('lev')) ? +QS.get('lev') : 8;
+  const NLAT = GRIDS[RES][0], NLON = GRIDS[RES][1], N = NLAT * NLON, DEG = Math.PI / 180;
+  const AGE_NAMES = { 20: 'Miocene', 34: 'Eocene-Oligocene', 56: 'Paleocene-Eocene', 66: 'End Cretaceous', 90: 'Late Cretaceous',
+    120: 'Early Cretaceous', 150: 'Late Jurassic', 200: 'Triassic-Jurassic', 250: 'Permian-Triassic (Pangaea)', 300: 'Late Carboniferous',
+    350: 'Early Carboniferous', 400: 'Devonian', 450: 'Late Ordovician', 500: 'Cambrian', 540: 'Ediacaran-Cambrian', 600: 'Ediacaran', 750: 'Cryogenian' };
+
+  // ---- configurations ------------------------------------------------------------------
+  const presets = {};
+  for (const [k, v] of Object.entries(ClimatePresets.IDEALIZED)) presets[k] = { name: v.name, desc: v.desc, group: 'Idealized', make: () => v.make(NLAT, NLON) };
+  for (const [k, v] of Object.entries(ClimateMasks.maps)) {
+    presets[k] = {
+      name: v.age ? `${v.age} Ma: ${AGE_NAMES[v.age] || ''}` : v.name, group: 'Earth through time',
+      desc: v.age ? 'Continental crust positions (shelves count as land) from the Merdith et al. (2021) plate model.' : 'Present-day land mask.',
+      make: () => { // nearest-neighbour resampling of the 5-degree mask onto the model grid
+        const g = new Uint8Array(N), mj = ClimateMasks.nlat, mi = ClimateMasks.nlon;
+        for (let j = 0; j < NLAT; j++) { const r = v.rows[Math.min(mj - 1, Math.floor((j + 0.5) / NLAT * mj))]; for (let i = 0; i < NLON; i++) g[j * NLON + i] = r.charCodeAt(Math.min(mi - 1, Math.floor((i + 0.5) / NLON * mi))) - 48; }
+        return g;
+      }
+    };
+  }
+  const TR = ClimateTerrain;
+  for (const [k, v] of Object.entries(TR.WORLDS)) presets[k] = { name: v.name, desc: v.desc, group: 'Exoplanets', world: v };
+  const sel = $('preset');
+  for (const grp of ['Idealized', 'Earth through time', 'Exoplanets']) {
+    const og = document.createElement('optgroup'); og.label = grp;
+    for (const [k, v] of Object.entries(presets)) if (v.group === grp) { const o = document.createElement('option'); o.value = k; o.textContent = v.name; og.appendChild(o); }
+    sel.appendChild(og);
+  }
+  const custom = document.createElement('option'); custom.value = 'custom'; custom.textContent = 'Custom (painted)'; custom.hidden = true; sel.appendChild(custom);
+  const startKey = QS.get('preset');
+  let presetKey = presets[startKey] ? startKey : 'modern' in presets ? 'modern' : 'aqua';
+  if (!presets[presetKey]) presetKey = Object.keys(presets)[0];
+  let geo = new Uint8Array(N), elev = new Float32Array(N), seedNo = 1, snap = null, ring = [], avg = null, hist = [], brush = -1, paused = false, seas = new Array(12).fill(null), meanDays = 30;
+  sel.value = presetKey;
+
+  // ---- layers --------------------------------------------------------------------------
+  const CM = {
+    thermal: [[0, '#2b0a4f'], [.15, '#3b4cc0'], [.35, '#7fb4f5'], [.5, '#f1f1e6'], [.65, '#f6c66a'], [.82, '#e2572b'], [1, '#6e0b1c']],
+    rain: [[0, '#f3ecd6'], [.15, '#cfe6b8'], [.4, '#5fbf9b'], [.7, '#2374b8'], [1, '#2a1a6e']],
+    vapor: [[0, '#1a1423'], [.3, '#33508f'], [.6, '#3fb0a8'], [1, '#f3f7c5']],
+    gray: [[0, '#0b1a2a'], [1, '#ffffff']],
+    div: [[0, '#143d8f'], [.5, '#f2f2f2'], [1, '#9c1c1c']],
+    speed: [[0, '#0d1b2a'], [.3, '#1f6f8b'], [.6, '#9bd08a'], [.85, '#f6d743'], [1, '#f2603a']],
+    soil: [[0, '#c9a36a'], [.5, '#8fb360'], [1, '#1e6b52']]
+  };
+  const mag = (a, b) => { const o = new Float32Array(N); for (let k = 0; k < N; k++) o[k] = Math.hypot(a[k], b[k]); return o; };
+  const LAYERS = {
+    Ts: { name: 'TS · Surface temperature', unit: '°C', min: -40, max: 40, cm: 'thermal', get: s => s.Ts },
+    Ta: { name: 'TREFHT · Surface air temperature', unit: '°C', min: -40, max: 40, cm: 'thermal', get: s => s.Ta },
+    t500: { name: 'T500 · Mid-troposphere temperature (500 hPa)', unit: '°C', min: -50, max: 10, cm: 'thermal', get: s => s.t500 },
+    precip: { name: 'PRECT · Precipitation', unit: 'mm/day', min: 0, max: 16, cm: 'rain', get: s => s.precip },
+    q: { name: 'Q · Humidity (lower level)', unit: 'g/kg', min: 0, max: 14, cm: 'vapor', get: s => s.q },
+    cloud: { name: 'CLDTOT · Cloud cover', unit: '', min: 0, max: 1, cm: 'gray', get: s => s.cloud },
+    ps: { name: 'PSL · Surface pressure anomaly', unit: 'hPa', min: -30, max: 30, cm: 'div', get: s => s.psa },
+    sol: { name: 'SOLIN · Sunlight reaching the planet', unit: 'W/m²', min: 0, max: 1400, cm: 'speed', get: s => s.sol },
+    elev: { name: 'PHIS · Terrain height', unit: 'm', min: 0, max: 8000, cm: 'soil', land: true, get: () => elev },
+    wl: { name: 'UBOT/VBOT · Surface wind speed', unit: 'm/s', min: 0, max: 20, cm: 'speed', get: s => s.wl || (s.wl = mag(s.ul, s.vl)) },
+    wu: { name: 'U250/V250 · Jet-level wind speed (250 hPa)', unit: 'm/s', min: 0, max: 60, cm: 'speed', get: s => s.wu || (s.wu = mag(s.uu, s.vu)) },
+    oc: { name: 'Ocean current speed', unit: 'cm/s', min: 0, max: 4, cm: 'speed', ocean: true, get: s => s.wo || (s.wo = Float32Array.from(mag(s.uc, s.vc), x => x * 100)) },
+    soil: { name: 'SOILW · Soil moisture', unit: 'fraction', min: 0, max: 1, cm: 'soil', land: true, get: s => s.soil },
+    geo: { name: 'Geography only', unit: '', min: 0, max: 1, cm: 'gray', get: () => null }
+  };
+  const laySel = $('layer');
+  for (const [k, v] of Object.entries(LAYERS)) { const o = document.createElement('option'); o.value = k; o.textContent = v.name; laySel.appendChild(o); }
+  let layer = 'Ts', vec = 'low', proj = 0;
+  laySel.onchange = () => { layer = laySel.value; drawLegend(); };
+  function hex(h) { return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; }
+  const LUT = {};
+  for (const [k, st] of Object.entries(CM)) {
+    const l = new Uint8Array(256 * 3);
+    for (let i = 0; i < 256; i++) {
+      const t = i / 255; let a = 0; while (a < st.length - 2 && t > st[a + 1][0]) a++;
+      const f = Math.min(1, Math.max(0, (t - st[a][0]) / (st[a + 1][0] - st[a][0]))), c0 = hex(st[a][1]), c1 = hex(st[a + 1][1]);
+      for (let c = 0; c < 3; c++) l[i * 3 + c] = c0[c] + (c1[c] - c0[c]) * f;
+    }
+    LUT[k] = l;
+  }
+  function drawLegend() {
+    const c = $('legend'), g = c.getContext('2d'), L = LAYERS[layer], l = LUT[L.cm], w = c.width;
+    g.clearRect(0, 0, w, c.height);
+    if (layer === 'geo') return;
+    for (let x = 0; x < w - 40; x++) { const i = Math.floor(x / (w - 40) * 255) * 3; g.fillStyle = `rgb(${l[i]},${l[i + 1]},${l[i + 2]})`; g.fillRect(20 + x, 0, 1, 10); }
+    g.fillStyle = '#8696aa'; g.font = '11px system-ui'; g.textAlign = 'center';
+    for (let t = 0; t <= 8; t++) { const v = L.min + (L.max - L.min) * t / 8; g.fillText((Math.abs(v) < 10 && v % 1 ? v.toFixed(1) : v.toFixed(0)), 20 + (w - 40) * t / 8, 23); }
+    g.textAlign = 'right'; g.fillText(L.unit, w - 2, 9);
+  }
+
+  // ---- texture (equirectangular) ---------------------------------------------------------
+  const TW = 720, TH = 360, SW = 1440, SH = 720;
+  const fld = document.createElement('canvas'); fld.width = TW; fld.height = TH; const fg = fld.getContext('2d'), img = fg.createImageData(TW, TH);
+  const trail = document.createElement('canvas'); trail.width = SW; trail.height = SH; const tg = trail.getContext('2d');
+  const tex = document.createElement('canvas'); tex.width = SW; tex.height = SH; const xg = tex.getContext('2d');
+  const xi0 = new Int32Array(TW), xi1 = new Int32Array(TW), xf = new Float32Array(TW), yj0 = new Int32Array(TH), yj1 = new Int32Array(TH), yf = new Float32Array(TH);
+  for (let x = 0; x < TW; x++) { const f = (x + 0.5) / TW * NLON - 0.5, i = Math.floor(f); xi0[x] = (i + NLON) % NLON; xi1[x] = (i + 1) % NLON; xf[x] = f - i; }
+  for (let y = 0; y < TH; y++) { const f = (1 - (y + 0.5) / TH) * NLAT - 0.5, j = Math.floor(f); yj0[y] = Math.max(0, j); yj1[y] = Math.min(NLAT - 1, j + 1); yf[y] = f - j; }
+  function renderField() {
+    const L = LAYERS[layer], a = snap ? L.get(snap) : null, l = LUT[L.cm], d = img.data, sc = 255 / (L.max - L.min), cells = $('cells').checked;
+    const ice = snap && $('showIce').checked ? snap.ice : null, cl = snap && $('showCloud').checked ? snap.cloud : null, ts = snap ? snap.Ts : null;
+    for (let y = 0; y < TH; y++) {
+      const rn = Math.min(NLAT - 1, Math.floor((1 - (y + 0.5) / TH) * NLAT)) * NLON, r0 = cells ? rn : yj0[y] * NLON, r1 = cells ? rn : yj1[y] * NLON, fy = yf[y];
+      for (let x = 0; x < TW; x++) {
+        const i0 = cells ? Math.floor(x / TW * NLON) : xi0[x], i1 = cells ? i0 : xi1[x], fx = xf[x], kn = rn + Math.floor(x / TW * NLON), land = geo[kn] === 1, p = (y * TW + x) * 4;
+        let r, g, b;
+        if (!a || (L.ocean && land) || (L.land && !land)) {
+          if (land) { const e = Math.min(1, elev[kn] / 6000); r = 78 + 90 * e; g = 92 + 50 * e; b = 70 + 60 * e; } else if (geo[kn] === 2) { r = 26; g = 58; b = 92; } else { r = 16; g = 40; b = 70; }
+        } else {
+          const v = (a[r0 + i0] * (1 - fx) + a[r0 + i1] * fx) * (1 - fy) + (a[r1 + i0] * (1 - fx) + a[r1 + i1] * fx) * fy;
+          let q = Math.round((v - L.min) * sc); q = q < 0 ? 0 : q > 255 ? 255 : q; q *= 3;
+          r = l[q]; g = l[q + 1]; b = l[q + 2];
+        }
+        if (land && elev[kn] > 0) { const sh = Math.max(0.6, Math.min(1.35, 1 + (elev[rn + i0] - elev[rn + i1]) / 2500)); r *= sh; g *= sh; b *= sh; }
+        let w = 0;
+        if (ice) {
+          if (land) { if (ts[kn] < -2) w = 0.55; }
+          else { const v = (ice[r0 + i0] * (1 - fx) + ice[r0 + i1] * fx) * (1 - fy) + (ice[r1 + i0] * (1 - fx) + ice[r1 + i1] * fx) * fy; w = Math.min(0.85, v * 4); }
+        }
+        if (cl) { const v = (cl[r0 + i0] * (1 - fx) + cl[r0 + i1] * fx) * (1 - fy) + (cl[r1 + i0] * (1 - fx) + cl[r1 + i1] * fx) * fy; w = Math.max(w, Math.min(0.8, v * 0.9)); }
+        if (w > 0) { r += (245 - r) * w; g += (248 - g) * w; b += (252 - b) * w; }
+        d[p] = r; d[p + 1] = g; d[p + 2] = b; d[p + 3] = 255;
+      }
+    }
+    fg.putImageData(img, 0, 0);
+  }
+  let coast = null;
+  function buildCoast() {
+    coast = new Path2D(); const cw = SW / NLON, ch = SH / NLAT, L = k => geo[k] === 1;
+    for (let j = 0; j < NLAT; j++) for (let i = 0; i < NLON; i++) {
+      const k = j * NLON + i, y = SH - (j + 1) * ch, x = i * cw;
+      if (L(k) !== L(j * NLON + (i + 1) % NLON)) { coast.moveTo(x + cw, y); coast.lineTo(x + cw, y + ch); }
+      if (j < NLAT - 1 && L(k) !== L(k + NLON)) { coast.moveTo(x, y); coast.lineTo(x + cw, y); }
+    }
+  }
+  // flow particles
+  const NP = 2200, px = new Float32Array(NP), py = new Float32Array(NP), page = new Int16Array(NP);
+  function seed(i) { px[i] = Math.random() * 360 - 180; py[i] = Math.asin(Math.random() * 2 - 1) / DEG; page[i] = 30 + Math.random() * 90; }
+  for (let i = 0; i < NP; i++) seed(i);
+  function stepParticles() {
+    tg.globalCompositeOperation = 'destination-out'; tg.fillStyle = 'rgba(0,0,0,0.07)'; tg.fillRect(0, 0, SW, SH); tg.globalCompositeOperation = 'source-over';
+    if (!snap || vec === 'none') return;
+    const U = vec === 'low' ? snap.ul : vec === 'up' ? snap.uu : snap.uc, V = vec === 'low' ? snap.vl : vec === 'up' ? snap.vu : snap.vc;
+    const sc = vec === 'low' ? 0.05 : vec === 'up' ? 0.018 : 2.2;
+    tg.strokeStyle = vec === 'oc' ? 'rgba(190,240,255,0.85)' : 'rgba(255,255,255,0.8)'; tg.lineWidth = 1.3; tg.beginPath();
+    for (let i = 0; i < NP; i++) {
+      const j = Math.min(NLAT - 1, Math.max(0, Math.floor((py[i] + 90) / 180 * NLAT))), ii = Math.min(NLON - 1, Math.floor((px[i] + 180) / 360 * NLON)), k = j * NLON + ii;
+      const u = U[k], v = V[k];
+      if (--page[i] < 0 || (vec === 'oc' && geo[k] === 1) || Math.abs(py[i]) > 88) { seed(i); continue; }
+      const nx = px[i] + u * sc / Math.max(0.15, Math.cos(py[i] * DEG)), ny = py[i] + v * sc;
+      const x0 = (px[i] + 180) / 360 * SW, y0 = (90 - py[i]) / 180 * SH, x1 = (nx + 180) / 360 * SW, y1 = (90 - ny) / 180 * SH;
+      if (Math.abs(x1 - x0) < 60) { tg.moveTo(x0, y0); tg.lineTo(x1, y1); }
+      px[i] = nx > 180 ? nx - 360 : nx < -180 ? nx + 360 : nx; py[i] = ny;
+    }
+    tg.stroke();
+  }
+  function compose() {
+    xg.imageSmoothingEnabled = !$('cells').checked; xg.drawImage(fld, 0, 0, SW, SH);
+    const cw = SW / NLON, ch = SH / NLAT;
+    if ($('gridl').checked) {
+      xg.fillStyle = 'rgba(0,0,0,0.28)';
+      for (let i = 0; i < NLON; i++) xg.fillRect(Math.round(i * cw), 0, 1, SH);
+      for (let j = 1; j < NLAT; j++) xg.fillRect(0, Math.round(j * ch), SW, 1);
+    } xg.fillStyle = 'rgba(0,0,0,0.45)';
+    for (let k = 0; k < N; k++) if (geo[k] === 2) xg.fillRect((k % NLON) * cw + cw * 0.3, SH - (Math.floor(k / NLON) + 1) * ch, cw * 0.4, ch);
+    xg.drawImage(trail, 0, 0);
+    xg.strokeStyle = 'rgba(10,14,20,0.9)'; xg.lineWidth = 2; xg.stroke(coast);
+  }
+
+  // ---- WebGL view --------------------------------------------------------------------------
+  const cv = $('gl'); let lon0 = -30 * DEG, lat0 = 20 * DEG, zoom = 1;
+  const gl = cv.getContext('webgl', { preserveDrawingBuffer: true, antialias: true });
+  let prog, uni = {};
+  if (gl) {
+    const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(o)); return o; };
+    prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, 'attribute vec2 a; varying vec2 p; void main(){ p=a; gl_Position=vec4(a,0.,1.); }'));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `precision highp float; varying vec2 p; uniform sampler2D t; uniform vec2 rot; uniform float zoom, aspect; uniform int mode;
+      const float PI=3.14159265;
+      void main(){
+        vec2 s = vec2(p.x*aspect, p.y)/zoom;
+        if (mode==1) {
+          vec2 m = vec2(p.x, p.y*2./aspect*1.0)/zoom; m.y = p.y/ (aspect/2.) / zoom;
+          if (abs(m.x)>1. || abs(m.y)>1.) { gl_FragColor=vec4(0.012,0.024,0.04,1.); return; }
+          float u = fract(m.x*0.5+0.5+rot.x/(2.*PI));
+          gl_FragColor = texture2D(t, vec2(u, 0.5-m.y*0.5)); return;
+        }
+        float r2 = dot(s,s)/0.9025;
+        if (r2>1.) { float g = exp(-(sqrt(r2)-1.)*18.); gl_FragColor=vec4(vec3(0.012,0.024,0.04)+vec3(0.25,0.5,0.9)*g*0.55,1.); return; }
+        vec3 v = vec3(s/0.95, sqrt(1.-r2));
+        float ca=cos(rot.y), sa=sin(rot.y), cb=cos(rot.x), sb=sin(rot.x);
+        vec3 w = vec3(v.x, v.y*ca+v.z*sa, -v.y*sa+v.z*ca);
+        w = vec3(w.x*cb+w.z*sb, w.y, -w.x*sb+w.z*cb);
+        float lat = asin(clamp(w.y,-1.,1.)), lon = atan(w.x, w.z);
+        vec3 c = texture2D(t, vec2(lon/(2.*PI)+0.5, 0.5-lat/PI)).rgb;
+        float lim = 0.55+0.45*pow(v.z,0.45);
+        c = c*lim + vec3(0.3,0.55,0.95)*pow(1.-v.z,4.)*0.5;
+        gl_FragColor = vec4(c,1.);
+      }`));
+    gl.linkProgram(prog); gl.useProgram(prog);
+    const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    for (const k of ['rot', 'zoom', 'aspect', 'mode']) uni[k] = gl.getUniformLocation(prog, k);
+  }
+  const g2 = gl ? null : cv.getContext('2d');
+  function present() {
+    if (!gl) { g2.fillStyle = '#03060a'; g2.fillRect(0, 0, cv.width, cv.height); g2.drawImage(tex, 0, (cv.height - cv.width / 2) / 2, cv.width, cv.width / 2); return; }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tex);
+    gl.uniform2f(uni.rot, lon0, lat0); gl.uniform1f(uni.zoom, zoom); gl.uniform1f(uni.aspect, cv.width / cv.height); gl.uniform1i(uni.mode, proj);
+    gl.viewport(0, 0, cv.width, cv.height); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  // screen -> [lat, lon] in degrees, or null
+  function pick(ev) {
+    const r = cv.getBoundingClientRect(), asp = cv.width / cv.height;
+    const x = ((ev.clientX - r.left) / r.width * 2 - 1), y = -((ev.clientY - r.top) / r.height * 2 - 1);
+    if (proj === 1 || !gl) {
+      const mx = x / (gl ? zoom : 1), my = y / (asp / 2) / (gl ? zoom : 1);
+      if (Math.abs(mx) > 1 || Math.abs(my) > 1) return null;
+      let lon = mx * 180 + (gl ? lon0 / DEG : 0); lon = ((lon + 180) % 360 + 360) % 360 - 180;
+      return [my * 90, lon];
+    }
+    const sx = x * asp / zoom / 0.95, sy = y / zoom / 0.95, r2 = sx * sx + sy * sy;
+    if (r2 > 1) return null;
+    const vz = Math.sqrt(1 - r2), ca = Math.cos(lat0), sa = Math.sin(lat0), cb = Math.cos(lon0), sb = Math.sin(lon0);
+    const wy = sy * ca + vz * sa, wz0 = -sy * sa + vz * ca, wx = sx * cb + wz0 * sb, wz = -sx * sb + wz0 * cb;
+    return [Math.asin(Math.max(-1, Math.min(1, wy))) / DEG, Math.atan2(wx, wz) / DEG];
+  }
+  const cellOf = (ll) => [Math.min(NLAT - 1, Math.max(0, Math.floor((ll[0] + 90) / 180 * NLAT))), Math.min(NLON - 1, Math.max(0, Math.floor((ll[1] + 180) / 360 * NLON)))];
+  let drag = null, geoDirty = false;
+  function paint(ev) {
+    const ll = pick(ev); if (!ll) return;
+    const [j0, i0] = cellOf(ll), r = +$('brushSize').value - 1; let ch = false;
+    for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
+      if (dj * dj + di * di > r * r + 0.5) continue;
+      const j = j0 + dj; if (j < 0 || j >= NLAT) continue;
+      const k = j * NLON + ((i0 + di) % NLON + NLON) % NLON;
+      if (brush === 3) { geo[k] = 1; elev[k] = Math.min(9000, elev[k] + 500); ch = true; }
+      else if (geo[k] !== brush) { geo[k] = brush; if (brush !== 1) elev[k] = 0; ch = true; }
+    }
+    if (ch) { geoDirty = true; presetKey = 'custom'; custom.hidden = false; sel.value = 'custom'; $('presetDesc').textContent = 'Hand-painted geography.'; buildCoast(); emNote(); drawCharts(); }
+  }
+  cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY }; if (brush >= 0) paint(e); });
+  cv.addEventListener('pointermove', (e) => {
+    if (drag) {
+      if (brush >= 0) paint(e);
+      else { const r = cv.getBoundingClientRect(), s = 2.2 / r.height / zoom; lon0 -= (e.clientX - drag.x) * s; lat0 = Math.max(-89 * DEG, Math.min(89 * DEG, lat0 + (e.clientY - drag.y) * s)); drag = { x: e.clientX, y: e.clientY }; }
+    }
+    const ll = pick(e); let t = '';
+    if (ll && snap) {
+      const [j, i] = cellOf(ll), k = j * NLON + i, L = LAYERS[layer], a = L.get(snap);
+      t = `${Math.abs(ll[0]).toFixed(0)}°${ll[0] >= 0 ? 'N' : 'S'} ${Math.abs(ll[1]).toFixed(0)}°${ll[1] >= 0 ? 'E' : 'W'}  ` + (a ? `${a[k].toFixed(1)} ${L.unit}  ` : '') +
+        `wind ${Math.hypot(snap.ul[k], snap.vl[k]).toFixed(1)} m/s  rain ${snap.precip[k].toFixed(1)} mm/d` + (geo[k] === 1 ? '  land' : snap.ice[k] > 0 ? `  ice ${snap.ice[k].toFixed(1)} m` : '');
+    }
+    $('probe').textContent = t;
+  });
+  const endDrag = () => { drag = null; if (geoDirty) { geoDirty = false; worker.postMessage({ cmd: 'geo', geo, elev }); ring = []; } };
+  cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
+  cv.addEventListener('wheel', (e) => { e.preventDefault(); zoom = Math.max(0.6, Math.min(5, zoom * Math.exp(-e.deltaY * 0.0012))); }, { passive: false });
+
+  // ---- controls ----------------------------------------------------------------------------
+  function seg(id, cb) {
+    $(id).addEventListener('click', (e) => { if (e.target.tagName !== 'BUTTON') return; [...$(id).children].forEach((b) => b.classList.toggle('on', b === e.target)); cb(e.target.dataset.v); });
+  }
+  seg('brush', (v) => { brush = +v; cv.classList.toggle('paint', brush >= 0); });
+  seg('vec', (v) => { vec = v; tg.clearRect(0, 0, SW, SH); });
+  seg('proj', (v) => { proj = +v; });
+  $('res').value = String(RES);
+  $('lev').value = String(NLEV);
+  $('res').onchange = $('lev').onchange = () => { const q = new URLSearchParams(); q.set('res', $('res').value); q.set('lev', $('lev').value); if (presets[presetKey]) q.set('preset', presetKey); location.search = q.toString(); };
+  const SPEED = { 1: { steps: 5, delay: 40 }, 2: { steps: 20, delay: 0 }, 3: { steps: 60, delay: 0 } };
+  let speed = 2;
+  seg('speed', (v) => { speed = +v; worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[v])); });
+  const fmt = {
+    co2: (v) => (Math.pow(2, +v)).toFixed(Math.pow(2, +v) < 1 ? 3 : 2).replace(/\.?0+$/, '') + '×',
+    solar: (v) => (+v).toFixed(1) + '%', obl: (v) => (+v).toFixed(1) + '°', oht: (v) => (+v).toFixed(2) + '×', brushSize: (v) => v
+  };
+  const rotDays = () => Math.pow(2, +$('rot').value) * 0.99727, yearDays = () => Math.pow(2, +$('year').value);
+  function params() {
+    return { nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, init: $('init').value,
+      radius: 6.371e6 * +$('radius').value, gravity: 9.81 * +$('gravity').value, rotDays: rotDays(), locked: $('locked').checked, yearDays: yearDays(), ecc: +$('ecc').value, psurf: 1e5 * Math.pow(2, +$('psurf').value), geoFlux: +$('geo').value, peri: +$('peri').value, fixSeason: $('season').value === '' ? null : +$('season').value,
+      startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
+  }
+  const dur = (d) => d < 2 ? (d * 24).toFixed(1) + ' h' : d < 1000 ? d.toFixed(d < 20 ? 1 : 0) + ' d' : (d / 365).toFixed(1) + ' yr';
+  Object.assign(fmt, { radius: (v) => (+v).toFixed(2), gravity: (v) => (+v).toFixed(2), rot: () => $('locked').checked ? 'locked' : dur(rotDays()), year: () => dur(yearDays()),
+    ecc: (v) => (+v).toFixed(2), psurf: (v) => Math.pow(2, +v).toFixed(2), land: (v) => v + '%', geo: (v) => (+v).toFixed(2), peri: (v) => v + '°' });
+  let coldStart = null;
+  $('init').addEventListener('change', () => { coldStart = null; });
+  $('season').onchange = () => { if (worker) worker.postMessage({ cmd: 'params', params: { fixSeason: params().fixSeason } }); };
+  $('seasVar').onchange = () => drawSeasons();
+  $('secVar').onchange = () => drawSection();
+  const LIVE = { co2: 1, solar: 1, obl: 1, oht: 1 }, PLANET = { radius: 1, gravity: 1, rot: 1, year: 1, ecc: 1, psurf: 1, geo: 1, peri: 1 };
+  let restartTimer = 0;
+  const restartSoon = () => { clearTimeout(restartTimer); restartTimer = setTimeout(start, 500); };
+  function setPlanet(pl) {
+    const P = Object.assign({}, TR.EARTH, pl);
+    $('radius').value = P.radius; $('gravity').value = P.gravity; $('rot').value = Math.log2(P.rotDays / 0.99727); $('locked').checked = P.locked;
+    $('year').value = Math.log2(P.yearDays); $('ecc').value = P.ecc; $('psurf').value = Math.log2(P.psurf); $('solar').value = P.flux; $('obl').value = P.obliquity; $('co2').value = P.co2; $('geo').value = P.geoFlux; $('peri').value = P.peri; $('season').value = '';
+    for (const id of Object.keys(fmt)) if ($(id + 'O')) $(id + 'O').textContent = fmt[id]($(id).value);
+  }
+  function makeTerrain() {
+    const kind = $('terrain').value, f = TR.flood(TR.generate(kind === 'flat' ? 'continents' : kind, seedNo, NLAT, NLON), +$('land').value / 100, NLAT, NLON);
+    geo = f.geo; elev = f.elev; if (kind === 'flat') elev.fill(0); $('seedO').textContent = 'seed ' + seedNo;
+  }
+  function loadPreset(key) {
+    presetKey = key; const P = presets[key]; custom.hidden = true; $('presetDesc').textContent = P.desc;
+    coldStart = (P.world && P.world.start) || null; $('init').value = coldStart ? 'snowball' : 'warm';
+    if (P.world && P.world.map) { geo = presets[P.world.map].make(); elev = new Float32Array(N); setPlanet(P.world.planet); $('terrain').value = 'flat'; $('seedO').textContent = ''; }
+    else if (P.world) { $('terrain').value = P.world.terrain; $('land').value = Math.round(P.world.land * 100); seedNo = P.world.seed || 1; setPlanet(P.world.planet); makeTerrain(); }
+    else { geo = P.make(); elev = new Float32Array(N); setPlanet({}); $('terrain').value = 'flat'; $('seedO').textContent = ''; }
+    if (!P.world || P.world.map) { let l = 0, w = 0; for (let j = 0; j < NLAT; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / NLAT) * Math.PI / 180); for (let i = 0; i < NLON; i++) { w += c; if (geo[j * NLON + i] === 1) l += c; } } $('land').value = Math.round(100 * l / w); }
+    $('landO').textContent = fmt.land($('land').value);
+    buildCoast(); ring = []; avg = null; emNote();
+  }
+  for (const [k, v] of Object.entries(TR.KINDS)) { const o = document.createElement('option'); o.value = k; o.textContent = v.name; $('terrain').appendChild(o); }
+  function terrainChanged() {
+    makeTerrain(); presetKey = 'custom'; custom.hidden = false; sel.value = 'custom'; $('presetDesc').textContent = 'Generated terrain.';
+    buildCoast(); ring = []; avg = null; emNote(); if (worker) worker.postMessage({ cmd: 'geo', geo, elev });
+  }
+  $('terrain').onchange = terrainChanged; $('land').addEventListener('change', terrainChanged);
+  $('reseed').onclick = () => { seedNo = 1 + Math.floor(Math.random() * 99999); if ($('terrain').value === 'flat') $('terrain').value = 'continents'; terrainChanged(); };
+  $('locked').onchange = () => { $('rotO').textContent = fmt.rot(); restartSoon(); };
+  for (const id of Object.keys(fmt)) {
+    const el = $(id), o = $(id + 'O'), up = () => { o.textContent = fmt[id](el.value); };
+    el.addEventListener('input', () => { up(); if (LIVE[id]) { const p = params(); worker.postMessage({ cmd: 'params', params: { co2: p.co2, S0: p.S0, obliquity: p.obliquity, oht: p.oht } }); } else if (PLANET[id]) restartSoon(); }); up();
+  }
+  sel.onchange = () => { loadPreset(sel.value); start(); };
+  $('play').onclick = () => { paused = !paused; $('play').textContent = paused ? 'Run' : 'Pause'; worker.postMessage({ cmd: 'pause', value: paused }); };
+  $('restart').onclick = () => { paused = false; $('play').textContent = 'Pause'; start(); };
+
+  // ---- worker --------------------------------------------------------------------------------
+  let worker = null, lastT = 0, lastModelT = 0, rate = 0;
+  function start() {
+    if (worker) worker.terminate();
+    worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; snap = null; lastT = 0; seas = new Array(12).fill(null); meanDays = 30;
+    $('avg').textContent = 'waiting for the first model month'; $('probe').textContent = ''; drawCharts();
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'status') $('status').textContent = m.text;
+      else if (m.type === 'ready') { $('status').textContent = ''; meanDays = m.meanDays; }
+      else if (m.type === 'unstable') { paused = true; $('play').textContent = 'Run'; $('status').textContent = 'The model became numerically unstable. Press Restart.'; }
+      else if (m.type === 'snap') {
+        snap = m.snap; const now = performance.now();
+        if (!lastT) { lastT = now; lastModelT = snap.time; }
+        else if (now - lastT > 1500) { rate = (snap.time - lastModelT) / 86400 / ((now - lastT) / 1000); lastT = now; lastModelT = snap.time; }
+        dirty = true;
+      } else if (m.type === 'means') {
+        ring.push(m.means); if (ring.length > 12) ring.shift();
+        if (snap) { const ph = ((snap.year - 0.5 * meanDays / yearDays()) % 1 + 1) % 1; seas[Math.min(11, Math.floor(ph * 12))] = m.means; }
+        hist.push({ t: snap ? snap.year : hist.length / 12, Ta: m.means.global.Ta, ice: m.means.global.ice * 100 }); if (hist.length > 1200) hist.shift();
+        average(); drawCharts();
+      }
+    };
+    worker.postMessage({ cmd: 'init', params: params(), geo, elev, spinYears: 30, paused });
+    worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[speed]));
+  }
+  const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];
+  function average() {
+    if (!ring.length) { avg = null; return; }
+    avg = { lat: ring[0].lat, latE: ring[0].latE, n: ring.length, last: ring[ring.length - 1] };
+    for (const k of AKEYS) { const o = new Float64Array(ring[0][k].length); for (const m of ring) for (let j = 0; j < o.length; j++) o[j] += m[k][j] / ring.length; avg[k] = o; }
+    $('avg').textContent = Math.abs(meanDays - 30.4) < 1 ? `mean of last ${ring.length} month${ring.length > 1 ? 's' : ''}` : `mean of last ${ring.length} × ${+meanDays.toFixed(1)} days`;
+  }
+
+  // ---- charts ----------------------------------------------------------------------------------
+  const C0 = '#dfe7f1', C1 = '#ff9f43', C2 = '#4cc3ff';
+  function chart(id, o) {
+    const c = $(id), g = c.getContext('2d'), W = c.width, H = c.height, ml = 38, mr = 8, mt = 6, mb = 18;
+    g.clearRect(0, 0, W, H);
+    let lo = Infinity, hi = -Infinity;
+    for (const s of o.series) for (const v of s.y) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    for (const m of o.marks || []) { lo = Math.min(lo, m.y); hi = Math.max(hi, m.y); }
+    if (!isFinite(lo)) { lo = 0; hi = 1; }
+    if (o.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+    if (hi - lo < (o.minSpan || 1e-6)) { const m = (hi + lo) / 2, h = (o.minSpan || 1) / 2; lo = m - h; hi = m + h; }
+    const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    const x0 = o.x0 === undefined ? -90 : o.x0, x1 = o.x1 === undefined ? 90 : o.x1;
+    const X = (x) => ml + (x - x0) / (x1 - x0 || 1) * (W - ml - mr), Y = (y) => mt + (hi - y) / (hi - lo) * (H - mt - mb);
+    g.font = '10.5px system-ui'; g.fillStyle = '#8696aa'; g.strokeStyle = '#243243'; g.lineWidth = 1;
+    const step = niceStep((hi - lo) / 4);
+    g.textAlign = 'right';
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) { g.beginPath(); g.moveTo(ml, Y(v)); g.lineTo(W - mr, Y(v)); g.stroke(); g.fillText(+v.toFixed(6), ml - 4, Y(v) + 3); }
+    g.textAlign = 'center';
+    if (o.x0 === undefined) for (let v = -90; v <= 90; v += 30) { g.fillText(v === 0 ? 'Eq' : Math.abs(v) + (v < 0 ? '°S' : '°N'), X(v), H - 5); g.beginPath(); g.moveTo(X(v), mt); g.lineTo(X(v), H - mb); g.stroke(); }
+    else if (o.xlab) { g.textAlign = 'left'; g.fillText(o.xlab[0], ml, H - 5); g.textAlign = 'right'; g.fillText(o.xlab[1], W - mr, H - 5); }
+    else { g.fillText(x0.toFixed(1) + ' yr', ml + 18, H - 5); g.fillText(x1.toFixed(1) + ' yr', W - mr - 18, H - 5); }
+    if (lo < 0 && hi > 0) { g.strokeStyle = '#4a5d75'; g.beginPath(); g.moveTo(ml, Y(0)); g.lineTo(W - mr, Y(0)); g.stroke(); }
+    for (const s of o.series) {
+      g.strokeStyle = s.c; g.lineWidth = 1.8; g.beginPath();
+      s.y.forEach((v, i) => { const xx = X(s.x[i]), yy = Y(v); if (i) g.lineTo(xx, yy); else g.moveTo(xx, yy); }); g.stroke();
+    }
+    for (const m of o.marks || []) { const xx = X(m.x), yy = Y(m.y); g.fillStyle = m.c; g.strokeStyle = '#0b1118'; g.lineWidth = 1; g.beginPath(); g.moveTo(xx, yy - 5); g.lineTo(xx + 5, yy); g.lineTo(xx, yy + 5); g.lineTo(xx - 5, yy); g.closePath(); g.fill(); g.stroke(); }
+  }
+  function niceStep(r) { const p = Math.pow(10, Math.floor(Math.log10(r))), f = r / p; return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p; }
+  function emMarks() {
+    const r = EM2009.runs[presetKey], T = [], H = [];
+    if (!r) return { T, H };
+    for (const [h, s] of [['NH', 1], ['SH', -1]]) {
+      const v = r[h];
+      T.push({ x: s * 2, y: v.Teq, c: C1 }, { x: s * 87, y: v.Tpole, c: C1 });
+      H.push({ x: s * v.HTlat, y: s * v.HTmax, c: C0 }, { x: s * v.HOlat, y: s * v.HOmax, c: C2 });
+    }
+    return { T, H };
+  }
+  function emNote() {
+    $('emNote').textContent = EM2009.runs[presetKey] ? 'Diamonds: values reported by Enderton & Marshall (2009) for this geometry (annual means of a coupled GCM).' : '';
+  }
+  const hexRGB = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  function ramp(cm, t) {
+    const s = CM[cm]; t = Math.min(1, Math.max(0, t));
+    for (let i = 1; i < s.length; i++) if (t <= s[i][0]) { const a = hexRGB(s[i - 1][1]), b = hexRGB(s[i][1]), f = (t - s[i - 1][0]) / (s[i][0] - s[i - 1][0] || 1); return `rgb(${a.map((v, c) => Math.round(v + (b[c] - v) * f)).join(',')})`; }
+    return s[s.length - 1][1];
+  }
+  const SEASV = { zTa: 'thermal', zP: 'rain', zIce: 'gray', zSol: 'speed', zU0: 'div' };
+  const hemi = (m, sgn) => { let s = 0, w = 0; m.lat.forEach((l, j) => { if (l * sgn > 0) { const c = Math.cos(l * Math.PI / 180); s += m.zTa[j] * c; w += c; } }); return s / w; };
+  function drawSeasons() {
+    const key = $('seasVar').value, c = $('cSeas'), g = c.getContext('2d'), W = c.width, H = c.height, ml = 38, mr = 8, mt = 6, mb = 18, pw = W - ml - mr, ph = H - mt - mb;
+    g.clearRect(0, 0, W, H); g.fillStyle = '#0b131d'; g.fillRect(ml, mt, pw, ph);
+    let lo = Infinity, hi = -Infinity;
+    for (const m of seas) if (m) for (const v of m[key]) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (key === 'zU0' && isFinite(lo)) { hi = Math.max(Math.abs(lo), Math.abs(hi)); lo = -hi; }
+    if (key === 'zIce') { lo = 0; hi = 1; }
+    if (hi - lo < 1e-9) hi = lo + 1;
+    $('seasRange').textContent = isFinite(lo) ? `(colours span ${+lo.toFixed(1)} to ${+hi.toFixed(1)})` : '';
+    seas.forEach((m, b) => { if (!m) return; const n = m[key].length; for (let j = 0; j < n; j++) { g.fillStyle = ramp(SEASV[key], (m[key][j] - lo) / (hi - lo)); g.fillRect(ml + b * pw / 12, mt + (n - 1 - j) * ph / n, pw / 12 + 0.6, ph / n + 0.6); } });
+    g.font = '10.5px system-ui'; g.fillStyle = '#8696aa'; g.textAlign = 'right';
+    for (let v = -60; v <= 60; v += 30) g.fillText(v === 0 ? 'Eq' : Math.abs(v) + (v < 0 ? '°S' : '°N'), ml - 4, mt + (90 - v) / 180 * ph + 3);
+    g.textAlign = 'center';
+    ['N spring', 'N summer', 'N autumn', 'N winter'].forEach((t, i) => g.fillText(t, ml + (i + 0.5) * pw / 4, H - 5));
+    g.strokeStyle = '#243243'; for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(ml + i * pw / 4, mt); g.lineTo(ml + i * pw / 4, H - mb); g.stroke(); }
+    if (snap) {
+      const x = ml + snap.orb.phase * pw; g.strokeStyle = '#ffffff'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(x, mt); g.lineTo(x, H - mb); g.stroke(); g.lineWidth = 1;
+      const y = mt + (90 - snap.orb.dec) / 180 * ph; g.fillStyle = '#ffd24a'; g.beginPath(); g.arc(x, y, 3.5, 0, 7); g.fill();
+    }
+    const xs = [], n = [], s = []; seas.forEach((m, b) => { if (m) { xs.push((b + 0.5) / 12); n.push(hemi(m, 1)); s.push(hemi(m, -1)); } });
+    chart('cSeasL', { series: xs.length ? [{ x: xs, y: n, c: C1 }, { x: xs, y: s, c: C2 }] : [], x0: 0, x1: 1, minSpan: 4, xlab: ['N spring equinox', 'one year later'] });
+  }
+  const SECV = { xU: 'div', xT: 'thermal', xQ: 'rain', xPsi: 'div' };
+  function drawSection() {
+    const key = $('secVar').value, c = $('cSec'), g = c.getContext('2d'), W = c.width, H = c.height, ml = 38, mr = 8, mt = 6, mb = 18, pw = W - ml - mr, ph = H - mt - mb;
+    g.clearRect(0, 0, W, H); g.fillStyle = '#0b131d'; g.fillRect(ml, mt, pw, ph);
+    const m = avg && avg.last, a = m && m[key];
+    g.font = '10.5px system-ui'; g.fillStyle = '#8696aa';
+    if (!a) { $('secRange').textContent = ''; g.textAlign = 'center'; g.fillText('fills in after the first averaging period', ml + pw / 2, mt + ph / 2); return; }
+    const nl = m.nlev, rows = key === 'xPsi' ? nl - 1 : nl, n = a.length / rows, ps = +$('psurf').value, pb = 1000 * Math.pow(2, ps);
+    let lo = Infinity, hi = -Infinity; for (const v of a) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (SECV[key] === 'div') { hi = Math.max(Math.abs(lo), Math.abs(hi)); lo = -hi; }
+    if (hi - lo < 1e-9) hi = lo + 1;
+    $('secRange').textContent = `(${+lo.toFixed(1)} to ${+hi.toFixed(1)})`;
+    // levels are equal-mass layers; streamfunction rows sit on the interfaces between them, at cell edges in latitude
+    for (let l = 0; l < rows; l++) {
+      const y0 = key === 'xPsi' ? (l + 0.5) / nl : l / nl, y1 = key === 'xPsi' ? (l + 1.5) / nl : (l + 1) / nl;
+      for (let j = 0; j < n; j++) { g.fillStyle = ramp(SECV[key], (a[l * n + j] - lo) / (hi - lo)); g.fillRect(ml + (key === 'xPsi' ? j + 0.5 : j) * pw / NLAT, mt + y0 * ph, pw / NLAT + 0.6, (y1 - y0) * ph + 0.6); }
+    }
+    g.fillStyle = '#8696aa'; g.textAlign = 'right';
+    for (const f of [0, 0.25, 0.5, 0.75, 1]) g.fillText(Math.round(f * pb) + (f === 0 ? ' hPa' : ''), ml - 4, mt + f * ph + (f === 0 ? 8 : f === 1 ? 0 : 3));
+    g.textAlign = 'center';
+    for (let v = -60; v <= 60; v += 30) g.fillText(v === 0 ? 'Eq' : Math.abs(v) + (v < 0 ? '°S' : '°N'), ml + (v + 90) / 180 * pw, H - 5);
+  }
+  function seasonText(o) {
+    const obl = +$('obl').value, ecc = +$('ecc').value, held = $('season').value !== '' ? ' (held)' : '';
+    if (Math.abs(obl) < 1 && ecc < 0.01) return 'no seasons';
+    const t = [];
+    if (Math.abs(obl) >= 1) t.push('northern ' + ['spring', 'summer', 'autumn', 'winter'][Math.floor(o.ls / 90) % 4] + held, 'Sun overhead ' + Math.abs(o.dec).toFixed(0) + '°' + (o.dec >= 0 ? 'N' : 'S'));
+    if (ecc >= 0.01) t.push('sunlight ×' + (1 / (o.r * o.r)).toFixed(2));
+    return t.join(' · ');
+  }
+  function drawCharts() {
+    drawSection();
+    const a = avg, e = emMarks();
+    const z = (k, c) => ({ x: a.lat, y: a[k], c }), ze = (k, c) => ({ x: a.latE, y: a[k], c });
+    chart('cT', { series: a ? [z('zTa', C1)] : [], marks: e.T, minSpan: 10 });
+    chart('cU', { series: a ? [z('zU0', C1), z('zU1', C2)] : [], zero: true, minSpan: 10 });
+    chart('cPsi', { series: a ? [ze('psi', C0)] : [], zero: true, minSpan: 20 });
+    chart('cP', { series: a ? [z('zP', C1), z('zE', C2)] : [], zero: true, minSpan: 2 });
+    chart('cH', { series: a ? [ze('HT', C0), ze('HA', C1), ze('HO', C2)] : [], marks: e.H, zero: true, minSpan: 2 });
+    drawSeasons();
+    const hx = hist.map(h => h.t);
+    chart('cS', { series: [{ x: hx, y: hist.map(h => h.Ta), c: C1 }, { x: hx, y: hist.map(h => h.ice), c: C2 }], x0: hx[0] || 0, x1: hx[hx.length - 1] || 1, minSpan: 5 });
+  }
+  function drawStats() {
+    if (!snap) return;
+    let pw = 0, w = 0, jet = 0;
+    for (let j = 0; j < NLAT; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / NLAT) * DEG); for (let i = 0; i < NLON; i++) { const k = j * NLON + i; pw += snap.precip[k] * c; w += c; jet = Math.max(jet, Math.hypot(snap.uu[k], snap.vu[k])); } }
+    const st = [[snap.global.Ta.toFixed(1) + ' °C', 'Global mean air temperature'], [(snap.global.ice * 100).toFixed(1) + ' %', 'Sea-ice cover'],
+      [(snap.global.imbalance >= 0 ? '+' : '') + snap.global.imbalance.toFixed(1) + ' W/m²', 'Top-of-atmosphere imbalance'], [(pw / w).toFixed(2) + ' mm/d', 'Global precipitation'], [jet.toFixed(0) + ' m/s', 'Strongest jet-level wind']];
+    if (avg) {
+      const ie = avg.last.iceEdge, f = (v) => v == null ? 'none' : Math.abs(v).toFixed(0) + '°';
+      st.push([`${f(ie.SH)} S / ${f(ie.NH)} N`, 'Ice edge (last month)']);
+      st.push([Math.max(...Array.from(avg.HT, Math.abs)).toFixed(2) + ' PW', 'Peak total heat transport']);
+    }
+    $('stats').innerHTML = st.map(s => `<div class="stat"><b>${s[0]}</b><span>${s[1]}</span></div>`).join('');
+    const yr = snap.year, d = Math.floor((yr % 1) * yearDays());
+    $('clock').textContent = `Year ${Math.floor(yr)}  day ${String(d).padStart(3, '0')}  ·  ${seasonText(snap.orb)}`;
+    $('rate').textContent = paused ? 'paused' : `${rate.toFixed(1)} model days/s`;
+  }
+
+  // ---- export ----------------------------------------------------------------------------------
+  function download(name, text, type) { const a = document.createElement('a'); a.href = typeof text === 'string' && text.startsWith('data:') ? text : URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); }
+  $('csv').onclick = () => {
+    if (!avg) { $('status').textContent = 'Zonal means are available after the first model month.'; return; }
+    const rows = ['lat,Tair_C,Tsfc_C,ice_frac,u250_ms,u750_ms,T250_K,T750_K,precip_mmday,evap_mmday,ASR_Wm2,OLR_Wm2'];
+    avg.lat.forEach((l, j) => rows.push([l, avg.zTa[j], avg.zTs[j], avg.zIce[j], avg.zU0[j], avg.zU1[j], avg.zT0[j], avg.zT1[j], avg.zP[j], avg.zE[j], avg.zASR[j], avg.zOLR[j]].map(v => +(+v).toFixed(4)).join(',')));
+    rows.push('', 'lat_edge,psi500_1e9kgs,H_atm_PW,H_ocean_PW,H_total_PW');
+    avg.latE.forEach((l, j) => rows.push([l, avg.psi[j], avg.HA[j], avg.HO[j], avg.HT[j]].map(v => +(+v).toFixed(4)).join(',')));
+    download(`climate_${presetKey}_zonal.csv`, rows.join('\n'), 'text/csv');
+  };
+  $('scsv').onclick = () => {
+    if (!seas.some(Boolean)) { $('status').textContent = 'The seasonal cycle is available after the first twelfth of a model year.'; return; }
+    const rows = ['year_fraction_from_N_spring_equinox,lat,Tair_C,Tsfc_C,ice_frac,precip_mmday,evap_mmday,sunlight_Wm2,ASR_Wm2,OLR_Wm2,u_upper_ms,u_lower_ms'];
+    seas.forEach((m, b) => { if (m) m.lat.forEach((l, j) => rows.push([(b + 0.5) / 12, l, m.zTa[j], m.zTs[j], m.zIce[j], m.zP[j], m.zE[j], m.zSol[j], m.zASR[j], m.zOLR[j], m.zU0[j], m.zU1[j]].map(v => +(+v).toFixed(4)).join(','))); });
+    download(`climate_${presetKey}_seasonal.csv`, rows.join('\n'), 'text/csv');
+  };
+  $('json').onclick = () => {
+    if (!snap) return;
+    const o = { preset: presetKey, params: params(), year: snap.year, nlat: NLAT, nlon: NLON, order: 'row-major, south to north, 180W to 180E', geo: Array.from(geo), elevation_m: Array.from(elev, v => Math.round(v)), fields: {} };
+    for (const k of ['Ts', 'Ta', 't500', 'ul', 'vl', 'uu', 'vu', 'uc', 'vc', 'ice', 'z', 'psa', 'sol', 'precip', 'q', 'cloud', 'soil']) o.fields[k] = Array.from(snap[k], v => +v.toFixed(4));
+    download(`climate_${presetKey}_fields.json`, JSON.stringify(o), 'application/json');
+  };
+  $('png').onclick = () => download(`climate_${presetKey}.png`, cv.toDataURL('image/png'));
+
+  // ---- main loop -------------------------------------------------------------------------------
+  let dirty = true, frame = 0;
+  function tick() {
+    frame++;
+    if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); }
+    stepParticles(); compose(); present();
+    requestAnimationFrame(tick);
+  }
+  loadPreset(presetKey); drawLegend(); drawCharts(); start(); tick();
+  window.__lab = { get snap() { return snap; }, get avg() { return avg; }, get hist() { return hist; }, get webgl() { return !!gl; } };
+})();

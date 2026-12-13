@@ -1,0 +1,8 @@
+# the Enderton & Marshall paper itself is copyrighted; get it via the DOI in README.md
+refs/em2009.pdf
+refs/em2009.txt
+# raw plate-model downloads: outputs are baked into web/masks.js
+refs/plate/
+refs/modern.png
+# scratch logs
+*.log

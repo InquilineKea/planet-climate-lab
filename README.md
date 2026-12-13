@@ -1,0 +1,63 @@
+# Planet Climate Lab
+
+A browser-based climate dynamics simulator: a multi-level primitive-equation atmosphere
+with moisture, convection and precipitation, coupled to sea ice, soil moisture and a
+wind-driven ocean, rendered on a rotatable WebGL globe. Runs entirely client-side in
+JavaScript (the model itself lives in a Web Worker).
+
+It is a teaching and exploration tool, **not** a validated research GCM: physics is heavily
+simplified, resolution is coarse, and runs are short.
+
+## Features
+
+- **Fluid dynamics**: primitive-equation-style dynamical core on the sphere, selectable
+  2–20 vertical sigma levels, horizontal grids from 5° (36×72) up to the CAM4 grid
+  (96×144), polar filtering, latitude–height cross-sections of wind, temperature,
+  humidity and overturning.
+- **Earth continental configurations**: the four Enderton & Marshall (2009) idealized
+  geometries (Aqua, Ridge, EqPas, Drake) with the paper's reference values overlaid on
+  the diagnostics, plus modern Earth and paleo continental masks back to 750 Ma
+  (reconstructed with the Merdith et al. 2021 plate model via GPLately).
+- **Exoplanets**: adjustable radius, gravity, rotation, tidal locking, orbital year and
+  eccentricity, obliquity, stellar flux, surface pressure, CO₂ and geothermal heat;
+  generated terrain with elevation. Presets include tidally locked ocean/continent
+  worlds, desert, fast/slow rotators, high-obliquity and eccentric-orbit planets,
+  Snowball Earth, a starless Steppenwolf planet, and super-Earths modelled on
+  Kepler-452b, LHS 1140 b, Kepler-62f, Kepler-442b and Gliese 667 Cc.
+- **SimEarth-style interaction**: paint continents/ocean/ridges/mountains while the
+  model runs continuously; live sliders for forcing; seasonal cycles with latitude ×
+  time-of-year charts and held-equinox/solstice modes.
+- **Diagnostics and export**: zonal-mean charts, heat transport compared with
+  Enderton & Marshall's values, CSV/JSON/PNG export.
+- An older energy-balance model version is at `ebm.html`.
+
+## Running
+
+Serve the `web/` directory with any static file server, e.g.:
+
+    cd web && python3 -m http.server 8765
+
+then open http://localhost:8765/ . No build step and no dependencies.
+
+## Repository layout
+
+- `web/` — the simulator (HTML/JS/CSS, no framework)
+- `tools/` — Node.js test/benchmark scripts (`node tools/res.js aqua 36 60 nlev=8`,
+  `node tools/world.js superearth 120`, `node tools/gcmrun.js ...`)
+- `refs/` — validation notes and the scripts used to build the paleo masks
+  (`make_masks.py`, which needs `gplately`). The Enderton & Marshall paper itself is
+  not included for copyright reasons: D. Enderton & J. Marshall (2009),
+  *Explorations of Atmosphere–Ocean–Ice Climates on an Aquaplanet and Their
+  Meridional Energy Transports*, J. Atmos. Sci. 66, 1593–1611,
+  doi:10.1175/2008JAS2680.1
+
+## References
+
+- Enderton, D., and J. Marshall, 2009: Explorations of Atmosphere–Ocean–Ice Climates
+  on an Aquaplanet and Their Meridional Energy Transports. *J. Atmos. Sci.*, **66**,
+  1593–1611, https://doi.org/10.1175/2008JAS2680.1
+- Merdith, A. S., et al., 2021: Extending full-plate tectonic models into deep time:
+  Linking the Neoproterozoic and the Phanerozoic. *Earth-Science Reviews*, **214**,
+  103477.
+
+Built by Devin (Cognition AI).
