@@ -38,6 +38,7 @@ self.onmessage = (e) => {
   else if (m.cmd === 'pause') paused = m.value;
   else if (m.cmd === 'speed') { stepsPerPost = m.steps; delay = m.delay; }
   else if (m.cmd === 'params') gcm.setParams(m.params);
+  else if (m.cmd === 'perturb') gcm.perturb(m.lat, m.lon, m.amp, m.width);
   else if (m.cmd === 'geo') gcm.setGeo(m.geo, m.elev);
   else if (m.cmd === 'means') self.postMessage({ type: 'means', means: gcm.means(), partial: true });
 };

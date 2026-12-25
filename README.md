@@ -16,8 +16,13 @@ simplified, resolution is coarse, and runs are short.
   humidity and overturning.
 - **Earth continental configurations**: the four Enderton & Marshall (2009) idealized
   geometries (Aqua, Ridge, EqPas, Drake) with the paper's reference values overlaid on
-  the diagnostics, plus modern Earth and paleo continental masks back to 750 Ma
-  (reconstructed with the Merdith et al. 2021 plate model via GPLately).
+  the diagnostics, plus modern Earth with real ETOPO topography and paleo continental
+  masks back to 750 Ma, all rasterised at 0.5 degrees and aggregated natively onto each
+  model grid (reconstructed with the Merdith et al. 2021 plate model via GPLately).
+- **Waves**: a Wave brush drops a warm anomaly anywhere on the planet, and a Hovmöller
+  (longitude-time) chart of surface pressure, precipitation or zonal wind at a chosen
+  latitude band shows the response radiating away: equatorial Kelvin waves slant
+  eastward, Rossby waves slant westward.
 - **Exoplanets**: adjustable radius, gravity, rotation, tidal locking, orbital year and
   eccentricity, obliquity, stellar flux, surface pressure, CO₂ and geothermal heat;
   generated terrain with elevation. Presets include tidally locked ocean/continent
@@ -43,7 +48,11 @@ then open http://localhost:8765/ . No build step and no dependencies.
 
 - `web/` — the simulator (HTML/JS/CSS, no framework)
 - `tools/` — Node.js test/benchmark scripts (`node tools/res.js aqua 36 60 nlev=8`,
-  `node tools/world.js superearth 120`, `node tools/gcmrun.js ...`)
+  `node tools/world.js superearth 120`, `node tools/wavetest.js` for the equatorial
+  warm-pulse experiment, `node tools/modern.js` for modern-Earth topography runs,
+  `node tools/gcmrun.js ...`)
+- `tools/make_earthdata.py` — regenerates `web/earthdata.js` (0.5-degree land masks and
+  1-degree ETOPO elevation) from the GMT `earth_relief_05m.grd` grid and the plate model
 - `refs/` — validation notes and the scripts used to build the paleo masks
   (`make_masks.py`, which needs `gplately`). The Enderton & Marshall paper itself is
   not included for copyright reasons: D. Enderton & J. Marshall (2009),

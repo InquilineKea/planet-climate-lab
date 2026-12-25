@@ -12,15 +12,45 @@
   // ---- configurations ------------------------------------------------------------------
   const presets = {};
   for (const [k, v] of Object.entries(ClimatePresets.IDEALIZED)) presets[k] = { name: v.name, desc: v.desc, group: 'Idealized', make: () => v.make(NLAT, NLON) };
+  // continental masks: 0.5-degree land masks (modern from ETOPO relief, past ages rasterised from the
+  // Merdith et al. 2021 plate polygons), aggregated by majority into each model cell; modern elevation
+  // is the 1-degree mean of the ETOPO 5-minute grid
+  const edCache = {};
+  const edMask = (key) => edCache[key] || (edCache[key] = EarthData.decodeMask(EarthData.masks[key]));
+  function sampleEDMask(key) {
+    const bits = edMask(key), MF = EarthData.META, g = new Uint8Array(N), cnt = new Uint16Array(N), lnd = new Uint16Array(N);
+    for (let jf = 0; jf < MF.maskNlat; jf++) {
+      const j = Math.min(NLAT - 1, Math.floor((jf + 0.5) / MF.maskNlat * NLAT)), row = jf * MF.maskNlon;
+      for (let i = 0; i < MF.maskNlon; i++) {
+        const ii = Math.min(NLON - 1, Math.floor((i + 0.5) / MF.maskNlon * NLON)), k = j * NLON + ii;
+        cnt[k]++; lnd[k] += bits[row + i];
+      }
+    }
+    for (let k = 0; k < N; k++) g[k] = cnt[k] && lnd[k] * 2 >= cnt[k] ? 1 : 0;
+    return g;
+  }
+  function sampleEDElev() {
+    const e = EarthData.elevation(), out = new Float32Array(N), cnt = new Uint16Array(N);
+    for (let jf = 0; jf < 180; jf++) {
+      const j = Math.min(NLAT - 1, Math.floor((jf + 0.5) / 180 * NLAT)), row = jf * 360;
+      for (let i = 0; i < 360; i++) {
+        const ii = Math.min(NLON - 1, Math.floor((i + 0.5) / 360 * NLON)), k = j * NLON + ii;
+        out[k] += e[row + i]; cnt[k]++;
+      }
+    }
+    for (let k = 0; k < N; k++) out[k] = cnt[k] ? Math.max(0, out[k] / cnt[k]) : 0;
+    return out;
+  }
   for (const [k, v] of Object.entries(ClimateMasks.maps)) {
     presets[k] = {
       name: v.age ? `${v.age} Ma: ${AGE_NAMES[v.age] || ''}` : v.name, group: 'Earth through time',
-      desc: v.age ? 'Continental crust positions (shelves count as land) from the Merdith et al. (2021) plate model.' : 'Present-day land mask.',
-      make: () => { // nearest-neighbour resampling of the 5-degree mask onto the model grid
+      desc: v.age ? 'Continental crust positions (shelves count as land) from the Merdith et al. (2021) plate model, rasterised at 0.5 degrees.' : 'Present-day land mask and topography (ETOPO 5-minute relief).',
+      make: () => typeof EarthData !== 'undefined' && EarthData.masks[k] ? sampleEDMask(k) : (() => {
         const g = new Uint8Array(N), mj = ClimateMasks.nlat, mi = ClimateMasks.nlon;
         for (let j = 0; j < NLAT; j++) { const r = v.rows[Math.min(mj - 1, Math.floor((j + 0.5) / NLAT * mj))]; for (let i = 0; i < NLON; i++) g[j * NLON + i] = r.charCodeAt(Math.min(mi - 1, Math.floor((i + 0.5) / NLON * mi))) - 48; }
         return g;
-      }
+      })(),
+      edElev: k === 'modern'
     };
   }
   const TR = ClimateTerrain;
@@ -232,8 +262,14 @@
   }
   const cellOf = (ll) => [Math.min(NLAT - 1, Math.max(0, Math.floor((ll[0] + 90) / 180 * NLAT))), Math.min(NLON - 1, Math.max(0, Math.floor((ll[1] + 180) / 360 * NLON)))];
   let drag = null, geoDirty = false;
+  let lastPerturb = 0;
   function paint(ev) {
     const ll = pick(ev); if (!ll) return;
+    if (brush === 4) { // wave maker: inject a warm anomaly, paint nothing
+      const now = performance.now();
+      if (worker && now - lastPerturb > 400) { lastPerturb = now; worker.postMessage({ cmd: 'perturb', lat: ll[0], lon: ll[1], amp: 8 }); }
+      return;
+    }
     const [j0, i0] = cellOf(ll), r = +$('brushSize').value - 1; let ch = false;
     for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
       if (dj * dj + di * di > r * r + 0.5) continue;
@@ -311,7 +347,7 @@
     coldStart = (P.world && P.world.start) || null; $('init').value = coldStart ? 'snowball' : 'warm';
     if (P.world && P.world.map) { geo = presets[P.world.map].make(); elev = new Float32Array(N); setPlanet(P.world.planet); $('terrain').value = 'flat'; $('seedO').textContent = ''; }
     else if (P.world) { $('terrain').value = P.world.terrain; $('land').value = Math.round(P.world.land * 100); seedNo = P.world.seed || 1; setPlanet(P.world.planet); makeTerrain(); }
-    else { geo = P.make(); elev = new Float32Array(N); setPlanet({}); $('terrain').value = 'flat'; $('seedO').textContent = ''; }
+    else { geo = P.make(); elev = P.edElev && typeof EarthData !== 'undefined' ? sampleEDElev() : new Float32Array(N); setPlanet({}); $('terrain').value = 'flat'; $('seedO').textContent = ''; }
     if (!P.world || P.world.map) { let l = 0, w = 0; for (let j = 0; j < NLAT; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / NLAT) * Math.PI / 180); for (let i = 0; i < NLON; i++) { w += c; if (geo[j * NLON + i] === 1) l += c; } } $('land').value = Math.round(100 * l / w); }
     $('landO').textContent = fmt.land($('land').value);
     buildCoast(); ring = []; avg = null; emNote();
@@ -333,10 +369,11 @@
   $('restart').onclick = () => { paused = false; $('play').textContent = 'Pause'; start(); };
 
   // ---- worker --------------------------------------------------------------------------------
-  let worker = null, lastT = 0, lastModelT = 0, rate = 0;
+  let worker = null, lastT = 0, lastModelT = 0, rate = 0, hov = [], hovDirty = true;
+  const HOVMAX = 220;
   function start() {
     if (worker) worker.terminate();
-    worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; snap = null; lastT = 0; seas = new Array(12).fill(null); meanDays = 30;
+    worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; snap = null; lastT = 0; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true;
     $('avg').textContent = 'waiting for the first model month'; $('probe').textContent = ''; drawCharts();
     worker.onmessage = (e) => {
       const m = e.data;
@@ -345,6 +382,17 @@
       else if (m.type === 'unstable') { paused = true; $('play').textContent = 'Run'; $('status').textContent = 'The model became numerically unstable. Press Restart.'; }
       else if (m.type === 'snap') {
         snap = m.snap; const now = performance.now();
+        { // Hovmoller rows: band-averaged zonal anomaly of the chosen field
+          const f = $('hovVar').value, latC = +$('hovLat').value, a = snap[f];
+          if (a) {
+            const j0 = Math.max(0, Math.floor((latC - 8 + 90) / 180 * NLAT)), j1 = Math.min(NLAT - 1, Math.floor((latC + 8 + 90) / 180 * NLAT));
+            const row = new Float32Array(NLON);
+            for (let i = 0; i < NLON; i++) { let sum = 0; for (let j = j0; j <= j1; j++) sum += a[j * NLON + i]; row[i] = sum / (j1 - j0 + 1); }
+            let zm = 0; for (const v of row) zm += v / NLON;
+            for (let i = 0; i < NLON; i++) row[i] -= zm;
+            hov.push({ t: snap.time, row }); if (hov.length > HOVMAX) hov.shift(); hovDirty = true;
+          }
+        }
         if (!lastT) { lastT = now; lastModelT = snap.time; }
         else if (now - lastT > 1500) { rate = (snap.time - lastModelT) / 86400 / ((now - lastT) / 1000); lastT = now; lastModelT = snap.time; }
         dirty = true;
@@ -469,8 +517,31 @@
     if (ecc >= 0.01) t.push('sunlight ×' + (1 / (o.r * o.r)).toFixed(2));
     return t.join(' · ');
   }
+  function drawHov() {
+    const c = $('cHov'), g = c.getContext('2d'), W = c.width, H = c.height, ml = 38, mr = 8, mt = 6, mb = 18, pw = W - ml - mr, ph = H - mt - mb;
+    g.clearRect(0, 0, W, H); g.fillStyle = '#0b131d'; g.fillRect(ml, mt, pw, ph);
+    g.font = '10.5px system-ui'; g.fillStyle = '#8696aa';
+    if (!hov.length) { $('hovRange').textContent = ''; g.textAlign = 'center'; g.fillText('builds up as the model runs', ml + pw / 2, mt + ph / 2); return; }
+    let hi = 0;
+    for (const e of hov) for (const v of e.row) hi = Math.max(hi, Math.abs(v));
+    hi = Math.max(hi, $('hovVar').value === 'psa' ? 0.3 : $('hovVar').value === 'precip' ? 1 : 0.5);
+    $('hovRange').textContent = `(±${hi < 1 ? hi.toFixed(2) : hi.toFixed(1)})`;
+    const sh = ph / HOVMAX;
+    hov.forEach((e, r) => {
+      const y = mt + ph - (hov.length - r) * sh;
+      for (let i = 0; i < NLON; i++) { g.fillStyle = ramp($('hovVar').value === 'precip' ? 'rain' : 'div', (e.row[i] / hi + 1) / 2); g.fillRect(ml + i * pw / NLON, y, pw / NLON + 0.6, sh + 0.7); }
+    });
+    g.fillStyle = '#8696aa'; g.textAlign = 'center';
+    for (let v = -180; v <= 180; v += 60) g.fillText(Math.abs(v) + (v < 0 ? '°W' : v > 0 ? '°E' : ''), ml + (v + 180) / 360 * pw, H - 5);
+    if (hov.length > 1) {
+      const day = 86400, span = (hov[hov.length - 1].t - hov[0].t) / day;
+      g.textAlign = 'right'; g.fillText('now', ml - 4, mt + ph); g.fillText(span < 20 ? `${span.toFixed(1)} d ago` : `${(span / 30.4).toFixed(1)} mo ago`, ml - 4, mt + ph - (hov.length - 1) * sh + 4);
+    }
+  }
+  $('hovVar').onchange = $('hovLat').onchange = () => { hov = []; hovDirty = true; };
   function drawCharts() {
     drawSection();
+    drawHov();
     const a = avg, e = emMarks();
     const z = (k, c) => ({ x: a.lat, y: a[k], c }), ze = (k, c) => ({ x: a.latE, y: a[k], c });
     chart('cT', { series: a ? [z('zTa', C1)] : [], marks: e.T, minSpan: 10 });
@@ -528,6 +599,7 @@
   function tick() {
     frame++;
     if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); }
+    if (hovDirty && frame % 12 === 0) { hovDirty = false; drawHov(); }
     stepParticles(); compose(); present();
     requestAnimationFrame(tick);
   }

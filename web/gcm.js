@@ -773,6 +773,23 @@
         cloud: f32(cloud), soil: Float32Array.from(Wsoil, x => x / p.soilMax)
       };
     }
+    // warm anomaly injection (wave-maker experiments): amp K added to potential temperature
+    // at every level, Gaussian in horizontal space with the given width in degrees
+    function perturb(latC, lonC, amp, widthDeg) {
+      amp = amp || 8; widthDeg = widthDeg || 10;
+      const w2 = widthDeg * widthDeg, ca = Math.max(0.2, Math.cos(latC * DEG));
+      for (let j = 0; j < nlat; j++) {
+        const dlat = (lat[j] / DEG - latC);
+        for (let i = 0; i < nlon; i++) {
+          const lon = -180 + (i + 0.5) * 360 / nlon;
+          let dlon = lon - lonC; while (dlon > 180) dlon -= 360; while (dlon < -180) dlon += 360;
+          const wgt = amp * Math.exp(-(dlat * dlat + dlon * dlon * ca * ca) / w2);
+          if (wgt < 1e-3) continue;
+          const k = j * nlon + i;
+          for (let l = 0; l < NL; l++) th[l][k] += wgt;
+        }
+      }
+    }
     function setParams(np) { Object.assign(p, np); }
     function setGeo(g, e) {
       for (let k = 0; k < n; k++) {
@@ -782,7 +799,7 @@
       }
       geo.set(g); setElev(e); ebmGeom = EBM.createModel(p, geo); buildOceanMask();
     }
-    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D } };
+    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D } };
   }
 
   const api = { createGCM, GDEFAULTS };
