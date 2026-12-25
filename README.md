@@ -71,11 +71,16 @@ then open http://localhost:8765/ . No build step and no dependencies.
 
 Built by Devin (Cognition AI).
 
-## WebGPU experiment
+## WebGPU
 
-`web/gpu-dyn.js` is a WebGPU (WGSL compute shader) port of the dry dynamical core: tendencies,
-polar filter and the Adams-Bashforth step, in 32-bit floats. `web/gpu-bench.html` runs it against
-the 64-bit CPU core from the same start and reports speed and the difference between the two.
-Physics, ocean and ice are not ported, so the simulator itself still runs on the CPU.
-On an NVIDIA T4 the GPU core was 90x (5 degrees, 8 levels) to 210x (1 degree, 8 levels) faster
-than the CPU core, and agreed with it to about 0.005 m/s and 0.005 K after one model day.
+Where the browser has WebGPU (Chrome, Edge), the simulator runs on the GPU by default; the
+**Compute** selector in the top bar switches back to the 64-bit CPU core. `web/gpu-dyn.js` holds
+WGSL compute-shader ports of the dynamical core (tendencies, polar filter, Adams-Bashforth step),
+the column physics (radiation, surface fluxes, rain, convection, land, sea-ice surface budget) and
+the surface drag, all in 32-bit floats. The ocean, the orbit and the diagnostics stay in `gcm.js`:
+the GPU runs 16 to 48 steps, hands the state back, and the CPU does its part once per chunk.
+
+Measured on an NVIDIA T4 at 8 levels, full model: 5 degrees 12 model days/s (CPU 0.5),
+1.9x2.5 degrees 3.6 days/s, 1 degree (180x360, GPU only) 0.29 days/s. After 30 model days from
+the same start the GPU and CPU aquaplanets agree to 0.05 C in global mean temperature.
+`web/gpu-bench.html` compares the dry dynamical core on the two back-ends step for step.

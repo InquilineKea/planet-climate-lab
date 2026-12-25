@@ -16,8 +16,9 @@
 <div id="bar">
   <button id="play" class="primary">Pause</button>
   <div class="seg" id="speed"><button data-v="1">Slow</button><button data-v="2" class="on">Fast</button><button data-v="3">Max</button></div>
-  <label class="chk" title="Changing the grid reloads the page and restarts the run">Grid <select id="res"><option value="36">5° (36×72)</option><option value="48">3.75° (48×96)</option><option value="64">2.8° (64×128, T42-like)</option><option value="96">1.9°×2.5° (96×144, CAM4 grid)</option></select></label>
+  <label class="chk" title="Changing the grid reloads the page and restarts the run">Grid <select id="res"><option value="36">5° (36×72)</option><option value="48">3.75° (48×96)</option><option value="64">2.8° (64×128, T42-like)</option><option value="96">1.9°×2.5° (96×144, CAM4 grid)</option><option value="180">1° (180×360, needs GPU)</option></select></label>
   <label class="chk" title="Number of atmospheric levels (equal-mass sigma layers). Changing it reloads the page and restarts the run; more levels run slower">Levels <select id="lev"><option value="2">2</option><option value="4">4</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="20">20</option></select></label>
+  <label class="chk" title="Where the model is computed. GPU uses WebGPU (32-bit floats) and is far faster on fine grids; CPU is the 64-bit reference core. Changing it reloads the page and restarts the run">Compute <select id="compute"><option value="0">CPU</option><option value="1">GPU</option></select></label>
   <span id="clock" class="mono"></span>
   <span id="rate" class="mono dim"></span>
   <span id="status" class="dim"></span>

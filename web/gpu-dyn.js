@@ -1,18 +1,22 @@
 // WebGPU port of the dynamical core in gcm.js (tendencies + polar filter + Adams-Bashforth step),
-// in 32-bit floats. Experimental: physics, ocean and ice still live in gcm.js on the CPU.
+// plus the column physics (radiation, surface fluxes, rain, convection, land, sea-ice surface budget) and the
+// surface drag, in 32-bit floats. The ocean, the orbit and the diagnostics stay in gcm.js: the GPU runs a chunk
+// of steps, hands the state back, and gcm.js does its part once per chunk.
 (function (root) {
   const WS = 64, STRIDE = 32768 * WS;
   const fl = (x) => { const s = Number(x).toExponential(9); return s.indexOf('e') < 0 ? s + 'e0' : s; };
 
-  async function createGPUDyn(gcm, device) {
+  async function createGPUDyn(gcm, device, opts) {
+    const PHYS_ON = !!(opts && opts.physics);
+    const CHUNK = 16 * Math.max(1, Math.round(gcm.dyn.nlat / 60)); // steps between hand-backs to the CPU: longer on fine grids, where the read-back costs more
     const d = gcm.dyn, { NL, NQ, nlat, nlon } = d, NB = NL - 1, n = nlat * nlon, nv = (nlat + 1) * nlon;
     const oU = 0, oV = NL * n, oT = oV + NL * nv, oE = oT + NL * n, oQ = oE + n, NS = oQ + NQ * n;
     const gP = 0, gK = NL * n, gW = 2 * NL * n, gZ = 3 * NL * n, NG = gZ + NL * nv;
     // constants: per-row geometry, per-level Exner weights, filter flags
     const cC = 0, cE = cC + nlat, cF = cE + nlat + 1, cDx = cF + nlat + 1, cDxE = cDx + nlat, cPI = cDxE + nlat + 1, cPIh = cPI + NL, cLo = cPIh + NL, cHi = cLo + NL,
-      cFC = cHi + NL, cFE = cFC + nlat, NC = cFE + nlat + 1;
+      cFC = cHi + NL, cFE = cFC + nlat, cSig = cFE + nlat + 1, cAlb = cSig + NL, cHW = cAlb + nlat, NC = cHW + nlat;
     const C = new Float32Array(NC);
-    C.set(d.cosc, cC); C.set(d.cose, cE); C.set(d.fe, cF); C.set(d.dxe, cDx); C.set(d.dxeE, cDxE); C.set(d.PI, cPI); C.set(d.PIh, cPIh); C.set(d.wLo, cLo); C.set(d.wHi, cHi);
+    C.set(d.cosc, cC); C.set(d.cose, cE); C.set(d.fe, cF); C.set(d.dxe, cDx); C.set(d.dxeE, cDxE); C.set(d.PI, cPI); C.set(d.PIh, cPIh); C.set(d.wLo, cLo); C.set(d.wHi, cHi); C.set(gcm.gpu.sig, cSig); C.set(gcm.gpu.albO, cAlb); C.set(gcm.gpu.hemiW, cHW);
     // the Fourier filter as a circulant real-space kernel per row: identical response, no FFT needed on the GPU
     const kC = 0, kE = nlat * nlon, KERN = new Float32Array((2 * nlat + 1) * nlon);
     const cs = new Float64Array(nlon); for (let t = 0; t < nlon; t++) cs[t] = Math.cos(2 * Math.PI * t / nlon);
@@ -32,7 +36,7 @@ const N: u32 = ${n}u; const NV: u32 = ${nv}u; const NS: u32 = ${NS}u; const STRI
 const oU: u32 = ${oU}u; const oV: u32 = ${oV}u; const oT: u32 = ${oT}u; const oE: u32 = ${oE}u; const oQ: u32 = ${oQ}u;
 const gP: u32 = ${gP}u; const gK: u32 = ${gK}u; const gW: u32 = ${gW}u; const gZ: u32 = ${gZ}u;
 const cC: u32 = ${cC}u; const cE: u32 = ${cE}u; const cF: u32 = ${cF}u; const cDx: u32 = ${cDx}u; const cDxE: u32 = ${cDxE}u;
-const cPI: u32 = ${cPI}u; const cPIh: u32 = ${cPIh}u; const cLo: u32 = ${cLo}u; const cHi: u32 = ${cHi}u; const cFC: u32 = ${cFC}u; const cFE: u32 = ${cFE}u;
+const cPI: u32 = ${cPI}u; const cPIh: u32 = ${cPIh}u; const cLo: u32 = ${cLo}u; const cHi: u32 = ${cHi}u; const cFC: u32 = ${cFC}u; const cFE: u32 = ${cFE}u; const cSig: u32 = ${cSig}u; const cAlb: u32 = ${cAlb}u; const cHW: u32 = ${cHW}u;
 const kC: u32 = ${kC}u; const kE: u32 = ${kE}u;
 const CLASSIC: bool = ${d.CLASSIC ? 'true' : 'false'};
 const RE: f32 = ${fl(d.RE)}; const DLAM: f32 = ${fl(d.dlam)}; const DPHI: f32 = ${fl(d.dphi)}; const DY: f32 = ${fl(d.dy)};
@@ -155,8 +159,11 @@ fn lapC(b: u32, j: u32, k: u32, ip: u32, im: u32) -> f32 {
 @group(0) @binding(1) var<storage, read_write> Y: array<f32>;
 @group(0) @binding(2) var<storage, read> C: array<f32>;
 @group(0) @binding(3) var<storage, read> KN: array<f32>;
+struct Range { off: u32, cnt: u32, p0: u32, p1: u32 };
+@group(0) @binding(4) var<uniform> RG: Range;
 @compute @workgroup_size(${WS}) fn filt(@builtin(global_invocation_id) g: vec3<u32>) {
-  let x = gidx(g); if (x >= NS) { return; }
+  let x0 = gidx(g); if (x0 >= RG.cnt) { return; }
+  let x = x0 + RG.off;
   var e = x; var kb = kC; var fb = cFC;
   if (x >= oV && x < oT) { e = (x - oV) % NV; kb = kE; fb = cFE; }
   else if (x >= oT) { e = (x - oT) % N; } else { e = x % N; }
@@ -180,6 +187,194 @@ struct Coef { a: f32, b: f32, c: f32, pad: f32 };
   if (x >= oQ) { s = max(s, 0.0); }
   S[x] = s;
 }`;
+
+    // ---- column physics and drag: a line-by-line port of physics() in gcm.js ---------------------
+    const SFN = ['Tl', 'Wsoil', 'Ts', 'precip', 'evap', 'cloud', 'taux', 'tauy', 'netSfc', 'asrF', 'olrF', 'TaC'], NSF = SFN.length + 1; // + dE
+    const FXN = ['geo', 'elev', 'dzdx', 'dzdy', 'sol2', 'E'];
+    const PN = Object.keys(gcm.gpu.physParams());
+    const PRE = PN.map((k, i) => `let ${k} = PP[${i}];`).join(' ');
+    const QB = d.CLASSIC ? 0 : NB;
+    const PHYS = HEAD + `
+const fTl: u32 = 0u; const fW: u32 = ${n}u; const fTs: u32 = ${2 * n}u; const fP: u32 = ${3 * n}u; const fEv: u32 = ${4 * n}u; const fCl: u32 = ${5 * n}u;
+const fTx: u32 = ${6 * n}u; const fTy: u32 = ${7 * n}u; const fNet: u32 = ${8 * n}u; const fAsr: u32 = ${9 * n}u; const fOlr: u32 = ${10 * n}u; const fTa: u32 = ${11 * n}u; const fdE: u32 = ${12 * n}u;
+const sGeo: u32 = 0u; const sElev: u32 = ${n}u; const sDzdx: u32 = ${2 * n}u; const sDzdy: u32 = ${3 * n}u; const sSol: u32 = ${4 * n}u; const sE: u32 = ${5 * n}u;
+const oQB: u32 = ${oQ + QB * n}u;
+@group(0) @binding(0) var<storage, read_write> S: array<f32>;
+@group(0) @binding(1) var<storage, read> G: array<f32>;
+@group(0) @binding(2) var<storage, read> C: array<f32>;
+@group(0) @binding(3) var<storage, read_write> SF: array<f32>;
+@group(0) @binding(4) var<storage, read> ST: array<f32>;
+@group(0) @binding(5) var<storage, read> PP: array<f32>;
+fn qsat(T: f32, p: f32) -> f32 {
+  let es = 610.78 * exp(min(17.27 * (T - 273.15) / (T - 35.85), 80.0));
+  return min(0.3, 0.622 * es / max(p - 0.378 * es, 1.0));
+}
+@compute @workgroup_size(${WS}) fn phys(@builtin(global_invocation_id) g: vec3<u32>) {
+  let k = gidx(g); if (k >= N) { return; }
+  ${PRE}
+  let j = k / NLON; let i = k % NLON; let o = j * NLON; let ip = o + select(i + 1u, 0u, i + 1u == NLON);
+  let hw = C[cHW + j]; let Aeff = Abase + (B - Blocal) * (hw * tN + (1.0 - hw) * tS);
+  let bT1 = oT + NB * N;
+  var t1 = S[bT1 + k]; var t0 = S[oT + k]; var qq = S[oQB + k]; var pr = 0.0;
+  let Ssol = ST[sSol + k]; let zs = ST[sElev + k];
+  let Tk1 = t1 * PI1; let ta = Tk1 + sfcLapse * t1 * (1.0 - PI1) - 273.15 - lapse * zs;
+  let bU = oU + NB * N; let bV = oV + NB * NV;
+  let uc = 0.5 * (S[bU + k] + S[bU + ip]) * wF; let vc = 0.5 * (S[bV + k] + S[bV + k + NLON]) * wF;
+  let ws = sqrt(uc * uc + vc * vc + gust * gust);
+  let ch = chFac * ws; let land = ST[sGeo + k] == 1.0; let sf = 1.0 - swAtm;
+  let tr = max(ta + 273.15, 1.0) / 193.15;
+  let olr = max(Aeff + Blocal * ta, olrCold * tr * tr * tr * tr);
+  let lw = lw0 * min(1.0, olr / 100.0); let gf = geoFlux;
+  var ts = 0.0; var alb = 0.0; var ev = 0.0; var fl = 0.0; var iceF = 0.0;
+  let lwc = lwK + ch * CP; let ao = C[cAlb + j];
+  let Ek = ST[sE + k] + SF[fdE + k]; // mixed-layer heat: the chunk's starting value plus what this chunk has added so far
+  if (land) {
+    ts = SF[fTl + k];
+    let fs = clamp(-ts / 10.0, 0.0, 1.0); let a0 = min(ao + albLand, albIce);
+    alb = a0 + (albIce - a0) * fs;
+    let beta = min(1.0, SF[fW + k] / (0.75 * soilMax)) * (1.0 - fs);
+    let qs0 = qsat(ts + 273.15, PS); ev = ch * beta * max(0.0, qs0 - max(qq / qSR, 0.5 * blRH * qs0));
+    fl = lw + lwc * (ts - ta);
+    SF[fTl + k] = ts + dt / Cl * (sf * Ssol * (1.0 - alb) - fl - LV * ev + gf);
+  } else if (Ek >= 0.0) {
+    ts = Tf + Ek / Co; alb = ao;
+    let qs0 = qsat(ts + 273.15, PS); ev = ch * max(0.0, qs0 - max(qq / qSR, blRH * qs0));
+    fl = lw + lwc * (ts - ta);
+    SF[fdE + k] += dt * (sf * Ssol * (1.0 - alb) - fl - LV * ev + gf);
+  } else {
+    let h = -Ek / LF; let f = min(1.0, h / iceRamp);
+    iceF = f;
+    alb = ao + (max(albIce, ao) - ao) * f;
+    let kap = kIce / max(h, 0.05);
+    ts = min(0.0, (sf * Ssol * (1.0 - alb) - lw + lwc * ta + kap * Tf) / (lwc + kap));
+    fl = lw + lwc * (ts - ta);
+    SF[fdE + k] += dt * (sf * Ssol * (1.0 - alb) - fl + gf);
+  }
+  SF[fTs + k] = ts; SF[fTa + k] = ta;
+  SF[fNet + k] = sf * Ssol * (1.0 - alb) - fl - LV * ev;
+  SF[fAsr + k] = Ssol * (1.0 - alb);
+  SF[fOlr + k] = olr;
+  let rad = 0.5 * (olr - swAtm * Ssol * (1.0 - alb));
+  var qs = 1.0;
+  if (CLASSIC) {
+    var Tl1 = Tk1 + hc * (fl - 2.0 * radLow * rad); var Tu = t0 * PI0 - hc * 2.0 * (1.0 - radLow) * rad;
+    qq += ev * dt / MASS;
+    if (zs > 0.0) {
+      let w = uc * ST[sDzdx + k] + vc * ST[sDzdy + k];
+      if (w > 0.0) { let dq = qq * min(0.5, w * dt / Hq); qq -= dq; pr += dq; Tl1 += LV * dq / CP; }
+    }
+    let d0 = G[gW + k]; // divergence of the upper level
+    if (d0 > 0.0) {
+      let dq = d0 * qq * dt;
+      pr += dq;
+      Tu += ascentEff * LV * dq / CP; Tl1 += (1.0 - ascentEff) * LV * dq / CP;
+    }
+    t0 = Tu / PI0; t1 = Tl1 / PI1;
+    let I = LV * qq / (CP * PIM) - (t0 - t1);
+    if (I > 0.0) {
+      let dq = min(0.5 * qq, rc * I * CP * PIM / (2.0 * LV));
+      qq -= dq; pr += dq; t0 += LV * dq / (CP * PI0);
+    }
+    if (t0 < t1 + dthMin) { let dd = t1 + dthMin - t0; t0 += dd * PI1 / (PI0 + PI1); t1 -= dd * PI0 / (PI0 + PI1); }
+    let T1k = t1 * PI1; let qs_ = qsat(T1k, 0.75 * PS);
+    if (qq > qs_) {
+      let dq = (qq - qs_) / (1.0 + LV * LV * qs_ / (CP * RV * T1k * T1k));
+      qq -= dq; pr += dq; t1 += LV * dq / (CP * PI1);
+    }
+    S[oT + k] = t0; S[bT1 + k] = t1; S[oQB + k] = qq; qs = qs_;
+  } else {
+    var cT: array<f32, ${NL}>; var cQ: array<f32, ${NL}>; var cZ: array<f32, ${NL}>; var cD: array<f32, ${NL}>;
+    for (var l = 0u; l < NL; l++) { cT[l] = S[oT + l * N + k] * C[cPI + l]; cQ[l] = S[oQ + l * N + k]; }
+    let R = 2.0 * rad; let tst = tStrat * sqrt(sqrt(max(olr, 0.0) / 240.0));
+    var H = 0.0;
+    for (var l = 0u; l < NL; l++) { if (cT[l] < tst) { let h = (tst - cT[l]) * rst; cT[l] += h; H += h; } }
+    for (var l = 0u; l < NL; l++) { cT[l] -= (hc * R + H) * (ra + rb * C[cSig + l]) / f32(NL); }
+    cT[NB] += hc * fl;
+    cQ[NB] += ev * dt / MASS;
+    if (zs > 0.0) {
+      let w = uc * ST[sDzdx + k] + vc * ST[sDzdy + k];
+      if (w > 0.0) { let dq = cQ[NB] * min(0.5, w * dt / Hq); cQ[NB] -= dq; pr += dq; cT[NB] += LC * dq; }
+    }
+    let nb = i32(NB); let nsrc = i32(NSrc);
+    for (var l = nb - 1; l >= 0; l--) { // boundary-layer mixing of moisture
+      if (C[cSig + u32(l)] <= 0.7) { break; }
+      let dd = kmix * (cQ[l + 1] - cQ[l]); cQ[l] += dd; cQ[l + 1] -= dd;
+    }
+    { // moist convection
+      var hs = 0.0; var qsum = 0.0; var z = 0.0;
+      cZ[NB] = 0.0;
+      for (var l = nb - 1; l >= 0; l--) {
+        let a = u32(l); let b = a + 1u;
+        z += cT[b] / C[cPI + b] * (C[cPI + b] - C[cPIh + a]) + cT[a] / C[cPI + a] * (C[cPIh + a] - C[cPI + a]); cZ[a] = z;
+      }
+      for (var l = nb; l > nb - nsrc; l--) { hs += cT[l] + cZ[l] + LC * cQ[l]; qsum += cQ[l]; }
+      hs /= f32(nsrc);
+      var need = 0.0; var top = nb - nsrc + 1;
+      for (var l = nb - nsrc; l >= 0; l--) {
+        let T = cT[l]; let qsl = qsat(T, C[cSig + u32(l)] * PS); let Bu = hs - (T + cZ[l] + LC * qsl);
+        if (Bu <= 0.0) { break; }
+        let dT = 0.5 * rc * Bu / (1.0 + LC * LV * qsl / (RV * T * T));
+        cD[l] = dT; need += dT; top = l;
+      }
+      if (need > 0.0 && qsum > 0.0) {
+        let f = min(1.0, 0.5 * qsum * LC / need); let dq = f * need / LC;
+        for (var l = nb - nsrc; l >= top; l--) { cT[l] += f * cD[l]; }
+        for (var l = nb; l > nb - nsrc; l--) { cQ[l] -= dq * cQ[l] / qsum; }
+        pr += dq;
+      }
+    }
+    for (var it = 0; it < 2; it++) { // minimum stratification, conserving enthalpy
+      for (var l = nb - 1; l >= 0; l--) {
+        let pa = C[cPI + u32(l)]; let pb = C[cPI + u32(l) + 1u];
+        let dd = cT[l + 1] / pb + dmin * (pb - pa) - cT[l] / pa;
+        if (dd > 0.0) { let w = dd / (pa + pb); cT[l] += w * pb * pa; cT[l + 1] -= w * pa * pb; }
+      }
+    }
+    for (var l = nb - 1; l >= 0; l--) { // limit lower-tropospheric inversions
+      if (C[cSig + u32(l)] <= 0.4) { break; }
+      let pa = C[cPI + u32(l)]; let pb = C[cPI + u32(l) + 1u];
+      let dd = cT[l] / pa - cT[l + 1] / pb - dmax * (pb - pa);
+      if (dd > 0.0) { let w = rinv * dd / (pa + pb); cT[l] -= w * pb * pa; cT[l + 1] += w * pa * pb; }
+    }
+    let lq = u32(LQ);
+    for (var l = 0u; l < NL; l++) { // large-scale condensation
+      let T = cT[l]; let qsl = qsat(T, C[cSig + l] * PS);
+      if (cQ[l] > qsl) { let dq = (cQ[l] - qsl) / (1.0 + LC * LV * qsl / (RV * T * T)); cQ[l] -= dq; pr += dq; cT[l] += LC * dq; }
+      if (l == lq) { qs = qsl; }
+      S[oT + l * N + k] = cT[l] / C[cPI + l]; S[oQ + l * N + k] = cQ[l];
+    }
+    qq = cQ[lq];
+  }
+  let Pk = pr * MASS / dt;
+  if (land) { SF[fW + k] = clamp(SF[fW + k] + dt * (Pk - ev), 0.0, soilMax); }
+  SF[fP + k] += pe * (Pk - SF[fP + k]); SF[fEv + k] += pe * (ev - SF[fEv + k]);
+  let rh = min(1.0, qq / qs);
+  SF[fCl + k] += 0.02 * (min(1.0, max(0.0, (rh - 0.6) / 0.4) * 0.6 + min(1.0, Pk * 86400.0 / 12.0) * 0.7) - SF[fCl + k]);
+  let st = chFac * ws * (1.0 - iceF);
+  SF[fTx + k] = st * uc; SF[fTy + k] = st * vc;
+}`;
+    const DRAG = HEAD + `
+const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
+@group(0) @binding(0) var<storage, read_write> S: array<f32>;
+@group(0) @binding(1) var<storage, read> C: array<f32>;
+@group(0) @binding(2) var<storage, read> ST: array<f32>;
+@group(0) @binding(3) var<storage, read> PP: array<f32>;
+@compute @workgroup_size(${WS}) fn drag(@builtin(global_invocation_id) g: vec3<u32>) {
+  let x = gidx(g); if (x >= NL * N) { return; }
+  ${PRE}
+  let l = x / N; let k = x % N; let j = k / NLON; let iu = oU + x; let iv = oV + l * NV + k;
+  var shape = 0.0;
+  if (CLASSIC) { shape = select(0.0, 1.0, l == NB); } else { shape = max(0.0, (C[cSig + l] - dragTop) / (C[cSig + NB] - dragTop)) / dragFac; }
+  var uu = S[iu]; var vv = S[iv];
+  if (shape > 0.0) {
+    var kd = 1.0 / (1.0 + dt * shape / tauDragOcean);
+    if (ST[sGeo + k] == 1.0) { kd = 1.0 / (1.0 + dt * shape * (1.0 + ST[sElev + k] / 1500.0) / tauDragLand); }
+    let ke = uu * uu + select(0.0, vv * vv, j > 0u);
+    S[oT + x] += 0.5 * ke * (1.0 - kd * kd) / (CP * C[cPI + l]);
+    uu *= kd; if (j > 0u) { vv *= kd; }
+  } else if (l == 0u && sponge < 1.0) { uu *= sponge; vv *= sponge; }
+  S[iu] = clamp(uu, -windMax, windMax); S[iv] = clamp(vv, -windMax, windMax);
+}`;
     const SU = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
     const buf = (len, usage) => device.createBuffer({ size: Math.ceil(len / 4) * 16, usage: usage || SU });
     const bS = buf(NS), bG = buf(NG), bR = buf(NS), bT = [buf(NS), buf(NS), buf(NS)], bC = buf(NC), bK = buf(KERN.length);
@@ -195,10 +390,16 @@ struct Coef { a: f32, b: f32, c: f32, pad: f32 };
       for (const m of info.messages) if (m.type === 'error') throw new Error(entry + ': ' + m.message + ' @' + m.lineNum + ':' + m.linePos);
       return device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: entry } });
     }
-    const [pDiag, pVort, pTend, pFilt, pUpd] = await Promise.all([pipe(DIAG, 'diag'), pipe(DIAG, 'vort'), pipe(TEND, 'tend'), pipe(FILT, 'filt'), pipe(UPD, 'upd')]);
+    const [pDiag, pVort, pTend, pFilt, pUpd, pPhys, pDrag] = await Promise.all([pipe(DIAG, 'diag'), pipe(DIAG, 'vort'), pipe(TEND, 'tend'), pipe(FILT, 'filt'), pipe(UPD, 'upd'),
+      PHYS_ON ? pipe(PHYS, 'phys') : null, PHYS_ON ? pipe(DRAG, 'drag') : null]);
+    const range = (off, cnt) => { const b = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, new Uint32Array([off, cnt, 0, 0])); return b; };
+    const rAll = range(0, NS), rState = range(0, oQ), rTh = range(oT, NL * n);
+    const bSF = buf(NSF * n), bST = buf(FXN.length * n), bPP = buf(PN.length);
+    const bReadSF = device.createBuffer({ size: Math.ceil(NSF * n / 4) * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const bg = (p, bufs) => device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: bufs.map((b, i) => ({ binding: i, resource: { buffer: b } })) });
     const gDiag = bg(pDiag, [bS, bG, bC]), gVort = bg(pVort, [bS, bG, bC]), gTend = bg(pTend, [bS, bG, bC, bR]);
-    const gFiltT = bT.map((t) => bg(pFilt, [bR, t, bC, bK])), gFiltS = bg(pFilt, [bS, bR, bC, bK]);
+    const gFiltT = bT.map((t) => bg(pFilt, [bR, t, bC, bK, rAll])), gFiltS = bg(pFilt, [bS, bR, bC, bK, rState]), gFiltTh = bg(pFilt, [bS, bR, bC, bK, rTh]);
+    const gPhys = PHYS_ON ? bg(pPhys, [bS, bG, bC, bSF, bST, bPP]) : null, gDrag = PHYS_ON ? bg(pDrag, [bS, bC, bST, bPP]) : null;
     const gUpd = []; // [ring position][coefficient set]
     for (let r = 0; r < 3; r++) gUpd.push(coefs.map((cb) => bg(pUpd, [bS, bT[r], bT[(r + 2) % 3], bT[(r + 1) % 3], cb])));
     let nstep = 0;
@@ -211,7 +412,9 @@ struct Coef { a: f32, b: f32, c: f32, pad: f32 };
       run(enc, pDiag, gDiag, n); run(enc, pVort, gVort, NL * nv); run(enc, pTend, gTend, NL * n);
       run(enc, pFilt, gFiltT[r], NS);
       run(enc, pUpd, gUpd[r][Math.min(nstep, 2)], NS);
-      if (nstep % 16 === 0) { run(enc, pFilt, gFiltS, NS); enc.copyBufferToBuffer(bR, 0, bS, 0, oQ * 4); } // u, v, th, eta: the state itself is filtered every 16 steps
+      if (PHYS_ON) { run(enc, pPhys, gPhys, n); run(enc, pDrag, gDrag, NL * n); }
+      if (nstep % 16 === 0) { run(enc, pFilt, gFiltS, oQ); enc.copyBufferToBuffer(bR, 0, bS, 0, oQ * 4); } // u, v, th, eta: the state itself is filtered every 16 steps
+      else if (PHYS_ON) { run(enc, pFilt, gFiltTh, NL * n); enc.copyBufferToBuffer(bR, oT * 4, bS, oT * 4, NL * n * 4); } // the heating is filtered on the other steps
       nstep++;
     }
     function step(count) {
@@ -233,8 +436,45 @@ struct Coef { a: f32, b: f32, c: f32, pad: f32 };
       await bRead.mapAsync(GPUMapMode.READ);
       const a = new Float32Array(bRead.getMappedRange().slice(0)); bRead.unmap(); return a;
     }
-    upload();
-    return { step, upload, download, done: () => device.queue.onSubmittedWorkDone(), layout: { oU, oV, oT, oE, oQ, NS, n, nv, NL, NQ } };
+    // ---- full model: chunks of steps on the GPU, ocean / orbit / diagnostics in gcm.js in between ----
+    const gp = gcm.gpu, sfA = new Float32Array(NSF * n), stA = new Float32Array(FXN.length * n), ppA = new Float32Array(PN.length);
+    let rev = -1;
+    function uploadAll() {
+      upload();
+      SFN.forEach((k, i) => sfA.set(gp.sfc[k], i * n)); sfA.fill(0, SFN.length * n);
+      device.queue.writeBuffer(bSF, 0, sfA);
+      FXN.forEach((k, i) => stA.set(gp.fixed[k], i * n));
+      device.queue.writeBuffer(bST, 0, stA);
+    }
+    async function advance(nsteps) {
+      const st = gcm.state;
+      for (let done = 0; done < nsteps; done += CHUNK) {
+        gp.pre();
+        if (gp.rev() !== rev) { uploadAll(); rev = gp.rev(); }
+        else { stA.set(gp.fixed.sol2, 4 * n); stA.set(gp.fixed.E, 5 * n); device.queue.writeBuffer(bST, 4 * n * 4, stA, 4 * n, 2 * n); }
+        const pp = gp.physParams(); PN.forEach((k, i) => { ppA[i] = pp[k]; });
+        device.queue.writeBuffer(bPP, 0, ppA);
+        const enc = device.createCommandEncoder();
+        enc.clearBuffer(bSF, SFN.length * n * 4, n * 4);
+        for (let s = 0; s < CHUNK; s++) encodeStep(enc);
+        enc.copyBufferToBuffer(bS, 0, bRead, 0, NS * 4); enc.copyBufferToBuffer(bSF, 0, bReadSF, 0, NSF * n * 4);
+        device.queue.submit([enc.finish()]);
+        await Promise.all([bRead.mapAsync(GPUMapMode.READ), bReadSF.mapAsync(GPUMapMode.READ)]);
+        const a = new Float32Array(bRead.getMappedRange()), b = new Float32Array(bReadSF.getMappedRange());
+        for (let l = 0; l < NL; l++) {
+          st.u[l].set(a.subarray(oU + l * n, oU + (l + 1) * n)); st.v[l].set(a.subarray(oV + l * nv, oV + (l + 1) * nv)); st.th[l].set(a.subarray(oT + l * n, oT + (l + 1) * n));
+          if (!d.CLASSIC) st.qL[l].set(a.subarray(oQ + l * n, oQ + (l + 1) * n));
+        }
+        st.eta.set(a.subarray(oE, oE + n)); if (d.CLASSIC) st.q.set(a.subarray(oQ, oQ + n));
+        SFN.forEach((k, i) => gp.sfc[k].set(b.subarray(i * n, (i + 1) * n)));
+        const dE = b.slice(SFN.length * n, NSF * n);
+        bRead.unmap(); bReadSF.unmap();
+        gp.post(CHUNK, dE);
+      }
+    }
+    if (!PHYS_ON) upload();
+    const destroy = () => { for (const b of [bS, bG, bR, ...bT, bC, bK, bRead, bSF, bST, bPP, bReadSF, rAll, rState, rTh, ...coefs]) b.destroy(); };
+    return { step, upload, download, advance, destroy, chunk: CHUNK, done: () => device.queue.onSubmittedWorkDone(), layout: { oU, oV, oT, oE, oQ, NS, n, nv, NL, NQ } };
   }
   root.GPUDyn = { createGPUDyn };
 })(typeof self !== 'undefined' ? self : this);

@@ -102,7 +102,7 @@
     const u = LV_(F), v = LV_(FV), th = LV_(F), eta = F(), qL = LV_(F), q = qL[NB]; // q: bottom-level humidity (the only moist level when nlev = 2)
     const E = F(), Tl = F(), Wsoil = F().fill(p.soilMax * 0.5), Ts = F();
     const uo = F(), vo = FV(), ho = F();
-    let time = 0, nstep = 0;
+    let time = 0, nstep = 0, stRev = 0; // stRev: bumped whenever the state is edited from outside the time step
 
     function initFrom(st) {
       for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
@@ -271,13 +271,16 @@
         }
       }
     }
-    function tendencies(t) {
+    function hydro() { // geopotential on every level from the surface pressure and potential temperature
       const c2 = p.cExt * p.cExt;
       for (let k = 0; k < n; k++) phi[NB][k] = c2 * eta[k] + CP * th[NB][k] * (1 - PI1);
       for (let l = NB - 1; l >= 0; l--) {
         const a = CP * (PI[l + 1] - PIh[l]), b = CP * (PIh[l] - PI[l]), P = phi[l], Pb = phi[l + 1], Tb = th[l + 1], T = th[l];
         for (let k = 0; k < n; k++) P[k] = Pb[k] + a * Tb[k] + b * T[k];
       }
+    }
+    function tendencies(t) {
+      hydro();
       for (let l = 0; l < NL; l++) { t[IV + l].fill(0); levelTend(l, t[l], t[IV + l], t[IT + l]); }
       for (let l = 0; l < NL; l++) { const Wl = W[l], Dl = D[l], Wa = l > 0 ? W[l - 1] : null; for (let k = 0; k < n; k++) Wl[k] = (Wa ? Wa[k] : 0) + Dl[k]; }
       { const Wb = W[NB], te = t[IE], r = 1 / NL; for (let k = 0; k < n; k++) te[k] = -r * Wb[k]; }
@@ -789,6 +792,7 @@
           for (let l = 0; l < NL; l++) th[l][k] += wgt;
         }
       }
+      stRev++;
     }
     function setParams(np) { Object.assign(p, np); }
     function setGeo(g, e) {
@@ -797,9 +801,46 @@
         if (g[k] === LAND && geo[k] !== LAND) Tl[k] = Ts[k];
         if (g[k] !== LAND && geo[k] === LAND) E[k] = Tl[k] > p.Tf ? Co * (Tl[k] - p.Tf) : -LF * 0.5;
       }
-      geo.set(g); setElev(e); ebmGeom = EBM.createModel(p, geo); buildOceanMask();
+      geo.set(g); setElev(e); ebmGeom = EBM.createModel(p, geo); buildOceanMask(); stRev++;
+    }
+    // ---- hooks for the WebGPU driver (gpu-dyn.js) ------------------------------------------------
+    // The GPU advances the atmosphere, land and the surface energy budget in chunks of steps; the ocean, the
+    // orbit and the diagnostics stay here and run once per chunk on the state it hands back.
+    let lastOcDay = -1;
+    function physParams() { // every scalar the column physics and the drag use, in the same form as physics()
+      const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)), near = (1 - sig[NB]) / 0.25, rb = (p.radLow - 0.5) * 8, dmin = p.dthMin / (PIC1 - PIC0);
+      let NS = 0; for (let l = 0; l < NL; l++) if (sig[l] >= 0.8) NS++;
+      return {
+        Abase, olrCold: (p.A - 80 * p.B) * Math.max(0.2, Abase / p.A), B: p.B, Blocal: p.Blocal, tN, tS, windMax: p.windMax,
+        qSR: 1 - (1 - p.qSurfRatio) * near, wF: 1 - (1 - p.windFrac) * near, rb, ra: 1 - rb / 2, rst: Math.min(1, dt / (p.tauStrat * 86400)),
+        kmix: Math.min(0.25, p.mixDepth * p.mixDepth * NL * NL * dt / (p.tauMix * 86400)), LC: LV / CP, dmin, dmax: dmin * p.invMax, rinv: Math.min(0.5, dt / (p.tauInv * 86400)),
+        NSrc: Math.max(NS, 1), rc: Math.min(1, dt / (p.tauConv * 3600)), hc: dt / (CP * MASS), lapse: p.lapse * G / 9.81, Hq: p.oroScale * 9.81 / G,
+        pe: 1 - Math.exp(-dt / (2 * 86400)), sfcLapse: p.sfcLapse, gust: p.gust, chFac: RHO_A * p.Cd, swAtm: p.swAtm, lw0: p.lw0, lwK: p.lwK, geoFlux: p.geoFlux,
+        albLand: p.albLand, albIce: p.albIce, soilMax: p.soilMax, blRH: p.blRH, Cl: p.Cl, Tf: p.Tf, Co, LF, iceRamp: p.iceRamp, kIce: p.kIce, radLow: p.radLow,
+        ascentEff: p.ascentEff, dthMin: p.dthMin, MASS, PS, dt, PI0, PI1, PIM, LQ, tStrat: p.tStrat, dragTop: p.dragTop, dragFac: p.dragFac,
+        tauDragOcean: p.tauDragOcean * 86400, tauDragLand: p.tauDragLand * 86400, sponge: !CLASSIC && NL >= 6 ? 1 / (1 + dt / (p.tauSponge * 86400)) : 1, CP, LV, RV
+      };
+    }
+    function gpuPre() { // before a chunk: daily ocean heat transport, position of the star
+      const day = Math.floor(nstep / stepsPerDay);
+      if (day !== lastOcDay) { lastOcDay = day; oceanDiffusion(86400); }
+      setSolar();
+    }
+    function gpuPost(m, dE) { // after a chunk of m steps: the arrays in state/sfc now hold the GPU's result
+      for (let k = 0; k < n; k++) if (geo[k] !== LAND) E[k] += dE[k];
+      const ns = Math.max(1, Math.ceil(m * dt / 1800));
+      for (let s = 0; s < ns; s++) oceanStep(m * dt / ns);
+      let sn = 0, ss = 0, sw = 0;
+      for (let j = 0; j < nlat; j++) {
+        let a = 0; for (let i = 0; i < nlon; i++) a += TaC[j * nlon + i];
+        if (j < nlat / 2) { ss += a * cosc[j]; sw += nlon * cosc[j]; } else sn += a * cosc[j];
+      }
+      tN = sn / sw; tS = ss / sw;
+      hydro(); accumulate();
+      nstep += m; time += m * dt; acc.t += m * dt;
     }
     return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D },
+      gpu: { physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC }, fixed: { geo, elev, dzdx, dzdy, sol2, E }, albO, hemiW, sig },
       // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
       dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };
   }

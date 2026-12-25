@@ -1,15 +1,38 @@
-importScripts('model.js', 'gcm.js');
+importScripts('model.js', 'gcm.js', 'gpu-dyn.js');
 let gcm = null, token = 0, paused = false, stepsPerPost = 30, delay = 0, lastMeanDay = 0, daysDone = 0;
 let MEAN_DAYS = 30;
+let gpu = null, gpuDevice = null, busy = false, pending = []; // gpu: WebGPU driver for this run, or null to step on the CPU
 function post() {
   const s = gcm.snapshot();
   self.postMessage({ type: 'snap', snap: s });
   if (s.bad) { paused = true; self.postMessage({ type: 'unstable' }); }
 }
-function loop(my) {
+async function getDevice() {
+  if (gpuDevice) return gpuDevice;
+  if (!self.navigator || !navigator.gpu) throw new Error('this browser has no WebGPU');
+  const a = await navigator.gpu.requestAdapter();
+  if (!a) throw new Error('no WebGPU adapter');
+  if (a.isFallbackAdapter || (a.info && a.info.isFallbackAdapter)) throw new Error('only a software adapter is available');
+  const dev = await a.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: a.limits.maxStorageBufferBindingSize, maxBufferSize: a.limits.maxBufferSize } });
+  dev.lost.then(() => { if (gpuDevice === dev) gpuDevice = null; });
+  gpuDevice = dev; return dev;
+}
+function apply(m) { // edits to the model state: held back while a GPU chunk is in flight, so its read-back cannot overwrite them
+  if (m.cmd === 'perturb') gcm.perturb(m.lat, m.lon, m.amp, m.width);
+  else if (m.cmd === 'geo') gcm.setGeo(m.geo, m.elev);
+}
+async function loop(my) {
   if (my !== token || !gcm) return;
   if (!paused) {
-    gcm.step(stepsPerPost); daysDone += stepsPerPost / gcm.stepsPerDay;
+    if (gpu) {
+      const n = Math.ceil(stepsPerPost / gpu.chunk) * gpu.chunk;
+      busy = true;
+      try { await gpu.advance(n); } catch (err) { self.postMessage({ type: 'status', text: 'GPU run failed (' + err.message + '). Switch Compute to CPU.' }); paused = true; }
+      busy = false;
+      if (my !== token) return;
+      for (const q of pending.splice(0)) apply(q);
+      daysDone += n / gcm.stepsPerDay;
+    } else { gcm.step(stepsPerPost); daysDone += stepsPerPost / gcm.stepsPerDay; }
     post();
     if (daysDone - lastMeanDay >= MEAN_DAYS) {
       lastMeanDay = daysDone;
@@ -18,7 +41,7 @@ function loop(my) {
   }
   setTimeout(() => loop(my), paused ? 60 : delay);
 }
-self.onmessage = (e) => {
+self.onmessage = async (e) => {
   const m = e.data;
   if (m.cmd === 'init') {
     const my = ++token; gcm = null;
@@ -31,14 +54,21 @@ self.onmessage = (e) => {
     }
     gcm = ClimateGCM.createGCM(m.params, m.geo, st, m.elev);
     MEAN_DAYS = Math.max((m.params.yearDays || 365) / 12, 3); // a twelfth of the year, so the seasonal cycle has 12 bins
-    daysDone = 0; lastMeanDay = 0; paused = !!m.paused;
-    self.postMessage({ type: 'ready', meanDays: MEAN_DAYS, stepsPerDay: gcm.stepsPerDay, diurnal: gcm.diurnal, solarDay: gcm.solarDay });
+    daysDone = 0; lastMeanDay = 0; paused = !!m.paused; pending = [];
+    let compute = 'cpu', note = '';
+    if (gpu) gpu.destroy();
+    gpu = null;
+    if (m.gpu) {
+      const g0 = gcm;
+      try { const drv = await GPUDyn.createGPUDyn(g0, await getDevice(), { physics: true }); if (my !== token) return; gpu = drv; compute = 'gpu'; }
+      catch (err) { if (my !== token) return; note = 'WebGPU unavailable (' + err.message + '): running on the CPU.'; }
+    }
+    self.postMessage({ type: 'ready', compute, note, meanDays: MEAN_DAYS, stepsPerDay: gcm.stepsPerDay, diurnal: gcm.diurnal, solarDay: gcm.solarDay });
     post(); loop(my);
   } else if (!gcm) { return; }
   else if (m.cmd === 'pause') paused = m.value;
   else if (m.cmd === 'speed') { stepsPerPost = m.steps; delay = m.delay; }
   else if (m.cmd === 'params') gcm.setParams(m.params);
-  else if (m.cmd === 'perturb') gcm.perturb(m.lat, m.lon, m.amp, m.width);
-  else if (m.cmd === 'geo') gcm.setGeo(m.geo, m.elev);
+  else if (m.cmd === 'perturb' || m.cmd === 'geo') { if (busy) pending.push(m); else apply(m); }
   else if (m.cmd === 'means') self.postMessage({ type: 'means', means: gcm.means(), partial: true });
 };

@@ -1,9 +1,11 @@
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const GRIDS = { 36: [36, 72], 48: [48, 96], 64: [64, 128], 96: [96, 144] };
+  const GRIDS = { 36: [36, 72], 48: [48, 96], 64: [64, 128], 96: [96, 144], 180: [180, 360] };
+  const HAS_GPU = typeof navigator !== 'undefined' && !!navigator.gpu;
   const QS = new URLSearchParams(location.search), RES = GRIDS[QS.get('res')] ? +QS.get('res') : 36;
   const NLEV = [2, 4, 8, 12, 16, 20].includes(+QS.get('lev')) ? +QS.get('lev') : 8;
+  const USE_GPU = HAS_GPU && QS.get('gpu') !== '0'; // WebGPU by default where the browser has it; ?gpu=0 forces the CPU core
   const NLAT = GRIDS[RES][0], NLON = GRIDS[RES][1], N = NLAT * NLON, DEG = Math.PI / 180;
   const AGE_NAMES = { 20: 'Miocene', 34: 'Eocene-Oligocene', 56: 'Paleocene-Eocene', 66: 'End Cretaceous', 90: 'Late Cretaceous',
     120: 'Early Cretaceous', 150: 'Late Jurassic', 200: 'Triassic-Jurassic', 250: 'Permian-Triassic (Pangaea)', 300: 'Late Carboniferous',
@@ -307,7 +309,9 @@
   seg('proj', (v) => { proj = +v; });
   $('res').value = String(RES);
   $('lev').value = String(NLEV);
-  $('res').onchange = $('lev').onchange = () => { const q = new URLSearchParams(); q.set('res', $('res').value); q.set('lev', $('lev').value); if (presets[presetKey]) q.set('preset', presetKey); location.search = q.toString(); };
+  $('compute').value = USE_GPU ? '1' : '0';
+  if (!HAS_GPU) { $('compute').options[1].disabled = true; $('compute').title = 'This browser has no WebGPU, so the model runs on the CPU'; }
+  $('res').onchange = $('lev').onchange = $('compute').onchange = () => { const q = new URLSearchParams(); q.set('res', $('res').value); q.set('lev', $('lev').value); q.set('gpu', $('compute').value); if (presets[presetKey]) q.set('preset', presetKey); location.search = q.toString(); };
   const SPEED = { 1: { steps: 5, delay: 40 }, 2: { steps: 20, delay: 0 }, 3: { steps: 60, delay: 0 } };
   let speed = 2;
   seg('speed', (v) => { speed = +v; worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[v])); });
@@ -378,7 +382,7 @@
     worker.onmessage = (e) => {
       const m = e.data;
       if (m.type === 'status') $('status').textContent = m.text;
-      else if (m.type === 'ready') { $('status').textContent = ''; meanDays = m.meanDays; }
+      else if (m.type === 'ready') { $('status').textContent = m.note || ''; meanDays = m.meanDays; if (m.compute !== 'gpu') $('compute').value = '0'; }
       else if (m.type === 'unstable') { paused = true; $('play').textContent = 'Run'; $('status').textContent = 'The model became numerically unstable. Press Restart.'; }
       else if (m.type === 'snap') {
         snap = m.snap; const now = performance.now();
@@ -403,7 +407,7 @@
         average(); drawCharts();
       }
     };
-    worker.postMessage({ cmd: 'init', params: params(), geo, elev, spinYears: 30, paused });
+    worker.postMessage({ cmd: 'init', params: params(), geo, elev, spinYears: 30, paused, gpu: USE_GPU });
     worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[speed]));
   }
   const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];

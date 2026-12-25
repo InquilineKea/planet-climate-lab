@@ -58,6 +58,28 @@ async function bench(nlat, nlon, nlev, opts) {
   res.speedup = res.cpuMsPerStep / res.gpuMsPerStep; res.gpuDaysPerSec = 1000 / (res.gpuMsPerStep * g.stepsPerDay);
   return res;
 }
+// full model (physics on): GPU and CPU from the same start, compared by their global means after `days`
+function stats(g) {
+  const s = g.snapshot(); let pm = 0, um = 0;
+  for (const x of s.precip) pm += x; for (const x of s.uu) um = Math.max(um, Math.abs(x));
+  return { Ta: s.global.Ta, ice: s.global.ice, imb: s.global.imbalance, precipMean: pm / s.precip.length, jetMax: um, bad: s.bad };
+}
+async function fullTest(nlat, nlon, nlev, days, opts) {
+  opts = opts || {};
+  const dev = await getDevice(), geo = opts.geo ? Uint8Array.from(opts.geo) : new Uint8Array(nlat * nlon);
+  const par = Object.assign({ nlat, nlon, nlev }, opts.params || {});
+  const g = ClimateGCM.createGCM(par, geo), gpu = await GPUDyn.createGPUDyn(g, dev, { physics: true });
+  const steps = Math.ceil(days * g.stepsPerDay / gpu.chunk) * gpu.chunk, res = { nlat, nlon, nlev, steps, adapter: adapterInfo };
+  await gpu.advance(gpu.chunk);
+  let t0 = performance.now(); await gpu.advance(steps - gpu.chunk); res.gpuMsPerStep = (performance.now() - t0) / (steps - gpu.chunk);
+  res.gpuDaysPerSec = 1000 / (res.gpuMsPerStep * g.stepsPerDay); res.gpu = stats(g);
+  if (opts.cpu !== false) {
+    const c = ClimateGCM.createGCM(par, geo), cs = opts.cpuSteps || steps;
+    t0 = performance.now(); c.step(cs); res.cpuMsPerStep = (performance.now() - t0) / cs; res.cpuSteps = cs; res.cpu = stats(c);
+    res.speedup = res.cpuMsPerStep / res.gpuMsPerStep;
+  }
+  return res;
+}
 document.getElementById('go').onclick = async () => {
   const [nlat, nlon] = document.getElementById('grid').value.split('x').map(Number), nlev = +document.getElementById('lev').value;
   log(`Running ${nlat}x${nlon} L${nlev} ...`);
