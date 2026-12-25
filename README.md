@@ -70,3 +70,12 @@ then open http://localhost:8765/ . No build step and no dependencies.
   103477.
 
 Built by Devin (Cognition AI).
+
+## WebGPU experiment
+
+`web/gpu-dyn.js` is a WebGPU (WGSL compute shader) port of the dry dynamical core: tendencies,
+polar filter and the Adams-Bashforth step, in 32-bit floats. `web/gpu-bench.html` runs it against
+the 64-bit CPU core from the same start and reports speed and the difference between the two.
+Physics, ocean and ice are not ported, so the simulator itself still runs on the CPU.
+On an NVIDIA T4 the GPU core was 90x (5 degrees, 8 levels) to 210x (1 degree, 8 levels) faster
+than the CPU core, and agreed with it to about 0.005 m/s and 0.005 K after one model day.
