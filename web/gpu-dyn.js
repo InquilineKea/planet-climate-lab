@@ -14,9 +14,9 @@
     const gP = 0, gK = NL * n, gW = 2 * NL * n, gZ = 3 * NL * n, NG = gZ + NL * nv;
     // constants: per-row geometry, per-level Exner weights, filter flags
     const cC = 0, cE = cC + nlat, cF = cE + nlat + 1, cDx = cF + nlat + 1, cDxE = cDx + nlat, cPI = cDxE + nlat + 1, cPIh = cPI + NL, cLo = cPIh + NL, cHi = cLo + NL,
-      cFC = cHi + NL, cFE = cFC + nlat, cSig = cFE + nlat + 1, cAlb = cSig + NL, cHW = cAlb + nlat, NC = cHW + nlat;
+      cFC = cHi + NL, cFE = cFC + nlat, cSig = cFE + nlat + 1, cAlb = cSig + NL, cHW = cAlb + nlat, cOm = cHW + nlat, NC = cOm + 1;
     const C = new Float32Array(NC);
-    C.set(d.cosc, cC); C.set(d.cose, cE); C.set(d.fe, cF); C.set(d.dxe, cDx); C.set(d.dxeE, cDxE); C.set(d.PI, cPI); C.set(d.PIh, cPIh); C.set(d.wLo, cLo); C.set(d.wHi, cHi); C.set(gcm.gpu.sig, cSig); C.set(gcm.gpu.albO, cAlb); C.set(gcm.gpu.hemiW, cHW);
+    C.set(d.cosc, cC); C.set(d.cose, cE); C.set(d.fe, cF); C.set(d.dxe, cDx); C.set(d.dxeE, cDxE); C.set(d.PI, cPI); C.set(d.PIh, cPIh); C.set(d.wLo, cLo); C.set(d.wHi, cHi); C.set(gcm.gpu.sig, cSig); C.set(gcm.gpu.albO, cAlb); C.set(gcm.gpu.hemiW, cHW); C[cOm] = gcm.gpu.rot().om2;
     // the Fourier filter as a circulant real-space kernel per row: identical response, no FFT needed on the GPU
     const kC = 0, kE = nlat * nlon, KERN = new Float32Array((2 * nlat + 1) * nlon);
     const cs = new Float64Array(nlon); for (let t = 0; t < nlon; t++) cs[t] = Math.cos(2 * Math.PI * t / nlon);
@@ -36,7 +36,7 @@ const N: u32 = ${n}u; const NV: u32 = ${nv}u; const NS: u32 = ${NS}u; const STRI
 const oU: u32 = ${oU}u; const oV: u32 = ${oV}u; const oT: u32 = ${oT}u; const oE: u32 = ${oE}u; const oQ: u32 = ${oQ}u;
 const gP: u32 = ${gP}u; const gK: u32 = ${gK}u; const gW: u32 = ${gW}u; const gZ: u32 = ${gZ}u;
 const cC: u32 = ${cC}u; const cE: u32 = ${cE}u; const cF: u32 = ${cF}u; const cDx: u32 = ${cDx}u; const cDxE: u32 = ${cDxE}u;
-const cPI: u32 = ${cPI}u; const cPIh: u32 = ${cPIh}u; const cLo: u32 = ${cLo}u; const cHi: u32 = ${cHi}u; const cFC: u32 = ${cFC}u; const cFE: u32 = ${cFE}u; const cSig: u32 = ${cSig}u; const cAlb: u32 = ${cAlb}u; const cHW: u32 = ${cHW}u;
+const cPI: u32 = ${cPI}u; const cPIh: u32 = ${cPIh}u; const cLo: u32 = ${cLo}u; const cHi: u32 = ${cHi}u; const cFC: u32 = ${cFC}u; const cFE: u32 = ${cFE}u; const cSig: u32 = ${cSig}u; const cAlb: u32 = ${cAlb}u; const cHW: u32 = ${cHW}u; const cOm: u32 = ${cOm}u;
 const kC: u32 = ${kC}u; const kE: u32 = ${kE}u;
 const hC: u32 = 0u; const hU: u32 = ${NL * n}u; const hV: u32 = ${2 * NL * n}u; // open fraction of cells and faces (terrain)
 const CLASSIC: bool = ${d.CLASSIC ? 'true' : 'false'};
@@ -75,7 +75,7 @@ fn gidx(g: vec3<u32>) -> u32 { return g.x + g.y * STRIDE; }
   if (j == 0u || j == NLAT) {
     let o = bu + select(0u, (NLAT - 1u) * NLON, j == NLAT); var s = 0.0;
     for (var m = 0u; m < NLON; m++) { s += S[o + m]; }
-    G[gZ + x] = select(-OMEGA2 - s * CAPF, OMEGA2 + s * CAPFN, j == NLAT);
+    G[gZ + x] = select(-C[cOm] - s * CAPF, C[cOm] + s * CAPFN, j == NLAT);
     return;
   }
   let o = j * NLON; let im = o + select(i - 1u, NLON - 1u, i == 0u); let k = o + i;
@@ -446,7 +446,7 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
     }
     // ---- full model: chunks of steps on the GPU, ocean / orbit / diagnostics in gcm.js in between ----
     const gp = gcm.gpu, sfA = new Float32Array(NSF * n), stA = new Float32Array(FXN.length * n), ppA = new Float32Array(PN.length);
-    let rev = -1;
+    let rev = -1, rotRev = gcm.gpu.rot().rev;
     function uploadAll() {
       upload(); uploadThick();
       SFN.forEach((k, i) => sfA.set(gp.sfc[k], i * n)); sfA.fill(0, SFN.length * n);
@@ -458,6 +458,7 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
       const st = gcm.state;
       for (let done = 0; done < nsteps; done += CHUNK) {
         gp.pre();
+        { const r = gp.rot(); if (r.rev !== rotRev) { rotRev = r.rev; C.set(d.fe, cF); C[cOm] = r.om2; device.queue.writeBuffer(bC, 0, C); } } // the spin changed: new Coriolis parameter
         if (gp.rev() !== rev) { uploadAll(); rev = gp.rev(); }
         else { stA.set(gp.fixed.sol2, 4 * n); stA.set(gp.fixed.E, 5 * n); stA.set(gp.fixed.albL, 6 * n); device.queue.writeBuffer(bST, 4 * n * 4, stA, 4 * n, 3 * n); }
         const pp = gp.physParams(); PN.forEach((k, i) => { ppA[i] = pp[k]; });

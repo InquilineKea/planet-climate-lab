@@ -43,6 +43,11 @@
     <label>Surface gravity (g) <output id="gravityO"></output><input type="range" id="gravity" min="0.2" max="3" step="0.01" value="1"></label>
     <label>Rotation period <output id="rotO"></output><input type="range" id="rot" min="-2" max="8" step="0.001" value="0"></label>
     <label class="chk"><input type="checkbox" id="locked"> Tidally locked (one side always faces the star)</label>
+    <label class="chk" title="Let the planet's spin change while the model runs: the rotation period moves from the value above to the value below over the chosen number of years. Changing it restarts the run"><input type="checkbox" id="rotRamp"> Rotation drifts during the run</label>
+    <label>…to a rotation period of <output id="rotEndO"></output><input type="range" id="rotEnd" min="-2" max="8" step="0.001" value="2"></label>
+    <label>…over (planet years) <output id="rotYrO"></output><input type="range" id="rotYr" min="1" max="100" step="1" value="5"></label>
+    <label title="The tilt swings above and below the Obliquity setting, like a Milankovitch cycle. 0 switches it off. Changing it restarts the run">Tilt cycle: swing (± °) <output id="oblAmpO"></output><input type="range" id="oblAmp" min="0" max="45" step="0.5" value="0"></label>
+    <label>Tilt cycle: period (planet years) <output id="oblPerO"></output><input type="range" id="oblPer" min="1" max="100" step="1" value="10"></label>
     <label>Year length <output id="yearO"></output><input type="range" id="year" min="1" max="10" step="0.001" value="8.512"></label>
     <label>Orbital eccentricity <output id="eccO"></output><input type="range" id="ecc" min="0" max="0.6" step="0.01" value="0"></label>
     <label>Surface pressure (bar) <output id="psurfO"></output><input type="range" id="psurf" min="-2" max="3" step="0.001" value="0"></label>
@@ -76,7 +81,7 @@
       <label class="chk"><input type="checkbox" id="gridl"> Grid lines</label>
       <div class="seg right" id="proj"><button data-v="0" class="on">Globe</button><button data-v="1">Map</button></div>
     </div>
-    <div id="view"><canvas id="gl" width="900" height="600"></canvas><div id="probe" class="mono"></div></div>
+    <div id="view"><canvas id="gl" width="900" height="600"></canvas><div id="probe" class="mono"></div><canvas id="axis" width="150" height="110" title="The planet seen from the side: star to the left, spin axis leaning toward or away from the star as the season dictates, the dot turns once per rotation"></canvas></div>
     <canvas id="legend" width="900" height="30"></canvas>
     <div id="stats" class="stats"></div>
   </section>

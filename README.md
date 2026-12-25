@@ -32,6 +32,10 @@ simplified, resolution is coarse, and runs are short.
 - **Star type**: F2 to M5. The star's temperature sets how much of its light is visible versus
   near-infrared (blackbody, two bands), which changes the albedo of ice, snow, cloud and
   vegetation and the share of sunlight absorbed in the air. Brightness is set separately.
+- **Changing spin and tilt**: the rotation period can drift from one value to another over a set
+  number of planet years (Coriolis force and day length follow, on CPU and GPU), and the obliquity
+  can swing around its set value on a chosen period, Milankovitch-style. An inset beside the globe
+  shows the axis and spin. `node tools/spin.js` checks both.
 - **Waves**: a Wave brush drops a warm anomaly anywhere on the planet, and a Hovmöller
   (longitude-time) chart of surface pressure, precipitation or zonal wind at a chosen
   latitude band shows the response radiating away: equatorial Kelvin waves slant

@@ -53,6 +53,8 @@
     bioK: 0.45,          // change of planetary albedo per unit change of surface albedo (two passes through cloud and air)
     bioRef: 0.19,        // surface albedo that albLand stands for
     starFvis: EBM.visibleFraction(EBM.SUN_TEFF), // share of the star's light in the visible (set with the star type)
+    oblAmp: 0, oblPeriodYr: 20, // obliquity cycle: swing in degrees and period in planet years
+    rotEnd: null, rotRampYr: 10, // rotation drift: final sidereal period in days (null = constant) and the years it takes
     nlev: 2,             // number of equal-mass levels (even)
     tauStrat: 10,        // days, relaxation of cold upper levels toward a radiative skin temperature
     tStrat: 210,         // K, skin temperature at an outgoing longwave of 240 W m-2
@@ -87,13 +89,16 @@
     let LJ = 0, LQ = 0; for (let l = 0; l < NL; l++) { if (Math.abs(sig[l] - 0.25) < Math.abs(sig[LJ] - 0.25)) LJ = l; if (Math.abs(sig[l] - 0.75) < Math.abs(sig[LQ] - 0.75)) LQ = l; }
     const LH = NL / 2 - 1; // interface at sigma = 0.5
     const yearSec = p.yearDays * 86400, nOrb = 2 * Math.PI / yearSec;
-    const OMEGA = p.locked ? nOrb : 2 * Math.PI / (p.rotDays * 86400);
-    const solarDay = Math.abs(OMEGA - nOrb) > 1e-12 ? 2 * Math.PI / Math.abs(OMEGA - nOrb) / 86400 : Infinity;
-    const diurnal = p.locked || solarDay > 2; // resolve day and night when the star moves slowly across the sky
+    // rotation can drift during the run: the period goes from rotDays to rotEnd (geometrically) over rotRampYr years
+    const rotVaries = !p.locked && p.rotEnd != null && p.rotEnd !== p.rotDays;
+    let OMEGA = p.locked ? nOrb : 2 * Math.PI / (p.rotDays * 86400), rotNow = p.rotDays, rotRev = 0;
+    const OMFAST = rotVaries ? Math.max(Math.abs(OMEGA), Math.abs(2 * Math.PI / (p.rotEnd * 86400))) : Math.abs(OMEGA);
+    let solarDay = Math.abs(OMEGA - nOrb) > 1e-12 ? 2 * Math.PI / Math.abs(OMEGA - nOrb) / 86400 : Infinity;
+    let diurnal = p.locked || solarDay > 2; // resolve day and night when the star moves slowly across the sky
     const NU = p.nu * Math.pow(RE / RE_EARTH, 2) * Math.min(1, 36 / p.nlat);
     const nlat = p.nlat, nlon = p.nlon, n = nlat * nlon, nv = (nlat + 1) * nlon;
     const dphi = Math.PI / nlat, dlam = 2 * Math.PI / nlon;
-    const dt = 86400 / Math.ceil(86400 / Math.min(p.dtAtm * (CLASSIC ? 1 : p.dtLevFac) * Math.min(1, 36 / nlat) * Math.min(1, RE / RE_EARTH) * Math.min(1, Math.sqrt(PS / 1e5)), 0.25 / Math.abs(2 * OMEGA)));
+    const dt = 86400 / Math.ceil(86400 / Math.min(p.dtAtm * (CLASSIC ? 1 : p.dtLevFac) * Math.min(1, 36 / nlat) * Math.min(1, RE / RE_EARTH) * Math.min(1, Math.sqrt(PS / 1e5)), 0.25 / (2 * OMFAST)));
     const lat = new Float64Array(nlat), cosc = new Float64Array(nlat), sinc = new Float64Array(nlat);
     const late = new Float64Array(nlat + 1), cose = new Float64Array(nlat + 1), fe = new Float64Array(nlat + 1), fc = new Float64Array(nlat);
     for (let j = 0; j < nlat; j++) { lat[j] = -Math.PI / 2 + (j + 0.5) * dphi; cosc[j] = Math.cos(lat[j]); sinc[j] = Math.sin(lat[j]); fc[j] = 2 * OMEGA * sinc[j]; }
@@ -395,18 +400,33 @@
     for (let i = 0; i < nlon; i++) lamC[i] = -Math.PI + (i + 0.5) * dlam;
     const M0 = (function () { const e = p.ecc, v0 = -p.peri * DEG, E0 = 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(v0 / 2), Math.sqrt(1 + e) * Math.cos(v0 / 2)); return E0 - e * Math.sin(E0); })();
     const orb = { ls: 0, dec: 0, r: 1, phase: 0 };
+    let sunLon = 0, sunT = 0, oblNow = p.obliquity;
+    function setRotation() {
+      const f = Math.min(1, Math.max(0, time / (p.rotRampYr * yearSec)));
+      rotNow = p.rotDays * Math.pow(p.rotEnd / p.rotDays, f);
+      OMEGA = 2 * Math.PI / (rotNow * 86400); rotRev++;
+      for (let j = 0; j < nlat; j++) fc[j] = 2 * OMEGA * sinc[j];
+      for (let j = 0; j <= nlat; j++) fe[j] = 2 * OMEGA * Math.sin(late[j]);
+      solarDay = Math.abs(OMEGA - nOrb) > 1e-12 ? 2 * Math.PI / Math.abs(OMEGA - nOrb) / 86400 : Infinity;
+      diurnal = solarDay > 2;
+    }
     function setSolar() {
+      sunLon -= (OMEGA - nOrb) * (time - sunT); sunT = time; // substellar longitude, integrated so that a changing spin does not make it jump
+      if (rotVaries) setRotation();
+      // obliquity cycle: the tilt swings by oblAmp around its set value with a period of oblPeriodYr years
+      oblNow = Math.min(90, Math.max(0, p.obliquity + (p.oblAmp ? p.oblAmp * Math.sin(2 * Math.PI * time / (p.oblPeriodYr * yearSec)) : 0)));
+      orb.obl = oblNow; orb.rotDays = p.locked ? p.yearDays : rotNow;
       const e = p.ecc, tOrb = p.fixSeason != null ? p.fixSeason * yearSec : time, M = M0 + nOrb * tOrb;
       let Ea = M; for (let it = 0; it < 8; it++) Ea -= (Ea - e * Math.sin(Ea) - M) / (1 - e * Math.cos(Ea));
       const nu = 2 * Math.atan2(Math.sqrt(1 + e) * Math.sin(Ea / 2), Math.sqrt(1 - e) * Math.cos(Ea / 2)), Ls = nu + p.peri * DEG;
       const rr = 1 - e * Math.cos(Ea), S = p.S0 / (rr * rr);
-      orb.ls = ((Ls / DEG) % 360 + 360) % 360; orb.dec = Math.asin(Math.sin(p.obliquity * DEG) * Math.sin(Ls)) / DEG; orb.r = rr; orb.phase = ((tOrb / yearSec) % 1 + 1) % 1;
+      orb.ls = ((Ls / DEG) % 360 + 360) % 360; orb.dec = Math.asin(Math.sin(oblNow * DEG) * Math.sin(Ls)) / DEG; orb.r = rr; orb.phase = ((tOrb / yearSec) % 1 + 1) % 1;
       if (!diurnal) {
-        for (let j = 0; j < nlat; j++) { const s = EBM.insolation(S, p.obliquity, lat[j], Ls / (2 * Math.PI)); sol[j] = s; for (let i = 0; i < nlon; i++) sol2[j * nlon + i] = s; }
+        for (let j = 0; j < nlat; j++) { const s = EBM.insolation(S, oblNow, lat[j], Ls / (2 * Math.PI)); sol[j] = s; for (let i = 0; i < nlon; i++) sol2[j * nlon + i] = s; }
         return;
       }
-      const dec = Math.asin(Math.sin(p.obliquity * DEG) * Math.sin(Ls)), sd = Math.sin(dec), cd = Math.cos(dec);
-      const lamS = p.locked ? 0 : -(OMEGA - nOrb) * time; // substellar longitude
+      const dec = Math.asin(Math.sin(oblNow * DEG) * Math.sin(Ls)), sd = Math.sin(dec), cd = Math.cos(dec);
+      const lamS = p.locked ? 0 : sunLon;
       for (let j = 0; j < nlat; j++) {
         let m = 0;
         for (let i = 0; i < nlon; i++) { const cz = sinc[j] * sd + cosc[j] * cd * Math.cos(lamC[i] - lamS), v = cz > 0 ? S * cz : 0; sol2[j * nlon + i] = v; m += v; }
@@ -928,7 +948,7 @@
       nstep += m; time += m * dt; acc.t += m * dt;
     }
     return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D },
-      gpu: { physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC }, fixed: { geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
+      gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC }, fixed: { geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
       // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
       dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };
   }

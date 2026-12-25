@@ -329,6 +329,7 @@
   seg('speed', (v) => { speed = +v; worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[v])); });
   const fmt = {
     co2: (v) => (Math.pow(2, +v)).toFixed(Math.pow(2, +v) < 1 ? 3 : 2).replace(/\.?0+$/, '') + '×',
+    rotEnd: (v) => dur(Math.pow(2, +v) * 0.99727), rotYr: (v) => v + ' yr', oblAmp: (v) => +v ? '±' + (+v).toFixed(1) + '°' : 'off', oblPer: (v) => v + ' yr',
     solar: (v) => (+v).toFixed(1) + '%', obl: (v) => (+v).toFixed(1) + '°', oht: (v) => (+v).toFixed(2) + '×', brushSize: (v) => v
   };
   const rotDays = () => Math.pow(2, +$('rot').value) * 0.99727, yearDays = () => Math.pow(2, +$('year').value);
@@ -338,6 +339,7 @@
   function baseParams() {
     return { nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, init: $('init').value,
       radius: 6.371e6 * +$('radius').value, gravity: 9.81 * +$('gravity').value, rotDays: rotDays(), locked: $('locked').checked, yearDays: yearDays(), ecc: +$('ecc').value, psurf: 1e5 * Math.pow(2, +$('psurf').value), geoFlux: +$('geo').value, peri: +$('peri').value, fixSeason: $('season').value === '' ? null : +$('season').value,
+      oblAmp: +$('oblAmp').value, oblPeriodYr: +$('oblPer').value, rotEnd: $('rotRamp').checked && !$('locked').checked ? Math.pow(2, +$('rotEnd').value) * 0.99727 : null, rotRampYr: +$('rotYr').value,
       startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
   }
   const dur = (d) => d < 2 ? (d * 24).toFixed(1) + ' h' : d < 1000 ? d.toFixed(d < 20 ? 1 : 0) + ' d' : (d / 365).toFixed(1) + ' yr';
@@ -348,7 +350,7 @@
   $('season').onchange = () => { if (worker) worker.postMessage({ cmd: 'params', params: { fixSeason: params().fixSeason } }); };
   $('seasVar').onchange = () => drawSeasons();
   $('secVar').onchange = () => drawSection();
-  const LIVE = { co2: 1, solar: 1, obl: 1, oht: 1 }, PLANET = { radius: 1, gravity: 1, rot: 1, year: 1, ecc: 1, psurf: 1, geo: 1, peri: 1 };
+  const LIVE = { co2: 1, solar: 1, obl: 1, oht: 1 }, PLANET = { rotEnd: 1, rotYr: 1, oblAmp: 1, oblPer: 1, radius: 1, gravity: 1, rot: 1, year: 1, ecc: 1, psurf: 1, geo: 1, peri: 1 };
   function starNote() {
     const p = ClimateModel.starParams(+$('star').value);
     $('starNote').textContent = `${Math.round(100 * p.starFvis)}% of its light is visible (Sun: ${Math.round(100 * ClimateModel.visibleFraction(ClimateModel.SUN_TEFF))}%). Ice and snow reflect ${Math.round(100 * p.albIce)}% of it.`;
@@ -384,6 +386,7 @@
   }
   $('terrain').onchange = terrainChanged; $('land').addEventListener('change', terrainChanged);
   $('reseed').onclick = () => { seedNo = 1 + Math.floor(Math.random() * 99999); if ($('terrain').value === 'flat') $('terrain').value = 'continents'; terrainChanged(); };
+  $('rotRamp').onchange = restartSoon;
   $('locked').onchange = () => { $('rotO').textContent = fmt.rot(); restartSoon(); };
   for (const id of Object.keys(fmt)) {
     const el = $(id), o = $(id + 'O'), up = () => { o.textContent = fmt[id](el.value); };
@@ -579,7 +582,23 @@
     const hx = hist.map(h => h.t);
     chart('cS', { series: [{ x: hx, y: hist.map(h => h.Ta), c: C1 }, { x: hx, y: hist.map(h => h.ice), c: C2 }], x0: hx[0] || 0, x1: hx[hx.length - 1] || 1, minSpan: 5 });
   }
+  function drawAxis() { // side view: star on the left, tilted spin axis, a tick that turns once per rotation
+    const c = $('axis'), g = c.getContext('2d'), o = snap && snap.orb; g.clearRect(0, 0, c.width, c.height); if (!o || o.obl == null) return;
+    const cx = 92, cy = 50, R = 26, locked = $('locked').checked, a = (locked ? 0 : o.dec) * DEG; // tilt toward the star = the sun's declination
+    g.strokeStyle = '#f5c542'; g.fillStyle = '#f5c542'; g.lineWidth = 1.5;
+    for (const y of [-12, 0, 12]) { g.beginPath(); g.moveTo(6, cy + y); g.lineTo(46, cy + y); g.stroke(); g.beginPath(); g.moveTo(52, cy + y); g.lineTo(44, cy + y - 4); g.lineTo(44, cy + y + 4); g.fill(); }
+    g.save(); g.translate(cx, cy); g.rotate(-a);
+    g.fillStyle = '#1d3a5f'; g.beginPath(); g.arc(0, 0, R, 0, 7); g.fill();
+    g.fillStyle = 'rgba(0,0,0,.55)'; g.save(); g.rotate(a); g.beginPath(); g.arc(0, 0, R, -Math.PI / 2, Math.PI / 2); g.fill(); g.restore();
+    g.strokeStyle = '#9fb3c8'; g.lineWidth = 1; g.beginPath(); g.ellipse(0, 0, R, R * 0.18, 0, 0, 7); g.stroke();
+    g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, -R - 12); g.lineTo(0, R + 12); g.stroke();
+    if (!locked) { const ph = (snap.time / 86400 / o.rotDays % 1) * 2 * Math.PI, x = R * Math.sin(ph); if (Math.cos(ph) > 0) { g.fillStyle = '#ff6b6b'; g.beginPath(); g.arc(x, R * 0.18 * Math.cos(ph), 3, 0, 7); g.fill(); } }
+    g.restore();
+    g.fillStyle = '#9fb3c8'; g.font = '11px system-ui'; g.textAlign = 'center';
+    g.fillText(`tilt ${o.obl.toFixed(1)}°  ·  ${locked ? 'locked' : dur(o.rotDays)}`, c.width / 2, c.height - 4);
+  }
   function drawStats() {
+    drawAxis();
     if (!snap) return;
     let pw = 0, w = 0, jet = 0;
     for (let j = 0; j < NLAT; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / NLAT) * DEG); for (let i = 0; i < NLON; i++) { const k = j * NLON + i; pw += snap.precip[k] * c; w += c; jet = Math.max(jet, Math.hypot(snap.uu[k], snap.vu[k])); } }
@@ -592,7 +611,7 @@
     }
     $('stats').innerHTML = st.map(s => `<div class="stat"><b>${s[0]}</b><span>${s[1]}</span></div>`).join('');
     const yr = snap.year, d = Math.floor((yr % 1) * yearDays());
-    $('clock').textContent = `Year ${Math.floor(yr)}  day ${String(d).padStart(3, '0')}  ·  ${seasonText(snap.orb)}`;
+    $('clock').textContent = `Year ${Math.floor(yr)}  day ${String(d).padStart(3, '0')}  ·  ${seasonText(snap.orb)}` + (snap.orb.obl != null && (+$('oblAmp').value || $('rotRamp').checked) ? `  ·  tilt ${snap.orb.obl.toFixed(1)}°  ·  rotation ${dur(snap.orb.rotDays)}` : '');
     $('rate').textContent = paused ? 'paused' : `${rate.toFixed(1)} model days/s`;
   }
 
