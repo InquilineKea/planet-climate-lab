@@ -195,14 +195,14 @@ struct Coef { a: f32, b: f32, c: f32, pad: f32 };
 
     // ---- column physics and drag: a line-by-line port of physics() in gcm.js ---------------------
     const SFN = ['Tl', 'Wsoil', 'Ts', 'precip', 'evap', 'cloud', 'taux', 'tauy', 'netSfc', 'asrF', 'olrF', 'TaC'], NSF = SFN.length + 1; // + dE
-    const FXN = ['geo', 'elev', 'dzdx', 'dzdy', 'sol2', 'E'];
+    const FXN = ['geo', 'elev', 'dzdx', 'dzdy', 'sol2', 'E', 'albL'];
     const PN = Object.keys(gcm.gpu.physParams());
     const PRE = PN.map((k, i) => `let ${k} = PP[${i}];`).join(' ');
     const QB = d.CLASSIC ? 0 : NB;
     const PHYS = HEAD + `
 const fTl: u32 = 0u; const fW: u32 = ${n}u; const fTs: u32 = ${2 * n}u; const fP: u32 = ${3 * n}u; const fEv: u32 = ${4 * n}u; const fCl: u32 = ${5 * n}u;
 const fTx: u32 = ${6 * n}u; const fTy: u32 = ${7 * n}u; const fNet: u32 = ${8 * n}u; const fAsr: u32 = ${9 * n}u; const fOlr: u32 = ${10 * n}u; const fTa: u32 = ${11 * n}u; const fdE: u32 = ${12 * n}u;
-const sGeo: u32 = 0u; const sElev: u32 = ${n}u; const sDzdx: u32 = ${2 * n}u; const sDzdy: u32 = ${3 * n}u; const sSol: u32 = ${4 * n}u; const sE: u32 = ${5 * n}u;
+const sGeo: u32 = 0u; const sElev: u32 = ${n}u; const sDzdx: u32 = ${2 * n}u; const sDzdy: u32 = ${3 * n}u; const sSol: u32 = ${4 * n}u; const sE: u32 = ${5 * n}u; const sAlb: u32 = ${6 * n}u;
 const oQB: u32 = ${oQ + QB * n}u;
 @group(0) @binding(0) var<storage, read_write> S: array<f32>;
 @group(0) @binding(1) var<storage, read> G: array<f32>;
@@ -235,7 +235,7 @@ fn qsat(T: f32, p: f32) -> f32 {
   let Ek = ST[sE + k] + SF[fdE + k]; // mixed-layer heat: the chunk's starting value plus what this chunk has added so far
   if (land) {
     ts = SF[fTl + k];
-    let fs = clamp(-ts / 10.0, 0.0, 1.0); let a0 = min(ao + albLand, albIce);
+    let fs = clamp(-ts / 10.0, 0.0, 1.0); let a0 = min(ao + ST[sAlb + k], albIce);
     alb = a0 + (albIce - a0) * fs;
     let beta = min(1.0, SF[fW + k] / (0.75 * soilMax)) * (1.0 - fs);
     let qs0 = qsat(ts + 273.15, PS); ev = ch * beta * max(0.0, qs0 - max(qq / qSR, 0.5 * blRH * qs0));
@@ -459,7 +459,7 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
       for (let done = 0; done < nsteps; done += CHUNK) {
         gp.pre();
         if (gp.rev() !== rev) { uploadAll(); rev = gp.rev(); }
-        else { stA.set(gp.fixed.sol2, 4 * n); stA.set(gp.fixed.E, 5 * n); device.queue.writeBuffer(bST, 4 * n * 4, stA, 4 * n, 2 * n); }
+        else { stA.set(gp.fixed.sol2, 4 * n); stA.set(gp.fixed.E, 5 * n); stA.set(gp.fixed.albL, 6 * n); device.queue.writeBuffer(bST, 4 * n * 4, stA, 4 * n, 3 * n); }
         const pp = gp.physParams(); PN.forEach((k, i) => { ppA[i] = pp[k]; });
         device.queue.writeBuffer(bPP, 0, ppA);
         const enc = device.createCommandEncoder();

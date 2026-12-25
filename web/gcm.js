@@ -48,6 +48,11 @@
     topoDyn: 1,          // 0 switches the effect off (terrain then only changes drag, rain and surface temperature)
     topoTemp: 255,       // K, temperature for the scale height that converts terrain height to blocked air mass
     hMin: 0.15,          // narrowest a face can get inside a mountain, as a fraction of its full area
+    // vegetation zones (biomes) diagnosed from the running climate of each land cell; their albedo feeds back
+    vegFeedback: 1,      // 0: every land cell keeps the same albedo offset (albLand)
+    bioK: 0.45,          // change of planetary albedo per unit change of surface albedo (two passes through cloud and air)
+    bioRef: 0.19,        // surface albedo that albLand stands for
+    starFvis: EBM.visibleFraction(EBM.SUN_TEFF), // share of the star's light in the visible (set with the star type)
     nlev: 2,             // number of equal-mass levels (even)
     tauStrat: 10,        // days, relaxation of cold upper levels toward a radiative skin temperature
     tStrat: 210,         // K, skin temperature at an outgoing longwave of 240 W m-2
@@ -60,6 +65,12 @@
     invMax: 2, tauInv: 2 // inversions stronger than invMax x the minimum stratification are mixed away over tauInv days (sigma > 0.4)
   };
 
+  // vegetation zones: surface albedo in the visible and in the near-infrared (leaves are dark in the first, bright in the second)
+  const BIOMES = [
+    { name: 'Ocean', vis: 0.06, nir: 0.06 }, { name: 'Ice and snow', vis: 0.85, nir: 0.35 }, { name: 'Tundra', vis: 0.10, nir: 0.26 },
+    { name: 'Boreal forest', vis: 0.04, nir: 0.19 }, { name: 'Temperate forest', vis: 0.05, nir: 0.23 }, { name: 'Grassland', vis: 0.10, nir: 0.30 },
+    { name: 'Desert', vis: 0.27, nir: 0.43 }, { name: 'Savanna', vis: 0.08, nir: 0.28 }, { name: 'Rainforest', vis: 0.04, nir: 0.21 }
+  ];
   function qsat(T, p) {
     const es = 610.78 * Math.exp(17.27 * (T - 273.15) / (T - 35.85));
     return Math.min(0.3, 0.622 * es / Math.max(p - 0.378 * es, 1));
@@ -433,7 +444,7 @@
           const lwc = p.lwK + ch * CP;
           if (land) {
             ts = Tl[k];
-            const fs = Math.min(1, Math.max(0, -ts / 10)), a0 = Math.min(albO[j] + p.albLand, p.albIce);
+            const fs = Math.min(1, Math.max(0, -ts / 10)), a0 = Math.min(albO[j] + albL[k], p.albIce);
             alb = a0 + (p.albIce - a0) * fs;
             const beta = Math.min(1, Wsoil[k] / (0.75 * p.soilMax)) * (1 - fs);
             { const qs0 = qsat(ts + 273.15, PS); ev = ch * beta * Math.max(0, qs0 - Math.max(qq / qSR, 0.5 * p.blRH * qs0)); }
@@ -698,7 +709,28 @@
       };
     }
     function resetAcc() { const a = newAcc(); for (const k in a) acc[k] = a[k]; }
+    // ---- vegetation zones ------------------------------------------------------------------------
+    // Running climate of every cell (a plain average over the first year, then an exponential one with a one-year
+    // memory): mean temperature, its variance (which gives the warmest and coldest months) and precipitation.
+    const bT = F(), bT2 = F(), bP = F(), biome = new Uint8Array(n), albL = F().fill(p.albLand), albShow = F().fill(0.3);
+    let bioT = 0, bioLast = 0;
+    function bioUpdate() {
+      const dtE = time - bioLast; bioLast = time;
+      if (!(dtE > 0)) return;
+      bioT += dtE;
+      const w = Math.min(1, dtE / Math.min(bioT, yearSec)), fv = p.starFvis;
+      for (let k = 0; k < n; k++) {
+        const t = TaC[k];
+        bT[k] += w * (t - bT[k]); bT2[k] += w * (t * t - bT2[k]); bP[k] += w * (precip[k] * 86400 - bP[k]);
+        if (geo[k] !== LAND) { biome[k] = 0; albL[k] = p.albLand; continue; }
+        const tm = bT[k], amp = 1.41 * Math.sqrt(Math.max(0, bT2[k] - tm * tm)), warm = tm + amp, cold = tm - amp, pr = bP[k], dry = 0.25 + 0.02 * Math.max(tm, 0);
+        const b = warm < 0 ? 1 : warm < 10 ? 2 : pr < dry ? 6 : pr < 2 * dry ? 5 : tm >= 18 ? (pr >= 4 ? 8 : 7) : cold < -3 ? 3 : 4;
+        biome[k] = b;
+        albL[k] = p.vegFeedback ? p.albLand + p.bioK * (fv * BIOMES[b].vis + (1 - fv) * BIOMES[b].nir - p.bioRef) : p.albLand;
+      }
+    }
     function accumulate() {
+      bioUpdate();
       acc.n++;
       const T0 = th[LJ], T1 = th[NB], UJ = u[LJ], UB = u[NB];
       for (let j = 0; j < nlat; j++) {
@@ -812,7 +844,9 @@
         m /= 2 * nlon;
         for (let i = 0; i < nlon; i++) { const k = o + i; zed[k] = (0.5 * (Pa[k] + Pb[k]) - m) / G; zedM[k] += wgt * (zed[k] - zedM[k]); om[k] = -Wm[k] * PS / NL * 864; }
       }
+      for (let k = 0; k < n; k++) if (sol2[k] > 5) albShow[k] = 1 - asrF[k] / sol2[k]; // night side keeps its last daytime value
       return {
+        biome: Float32Array.from(biome), alb: f32(albShow),
         zed, zedM: f32(zedM), om,
         time, year: time / yearSec, bad, orb: Object.assign({}, orb), global: { Ta: gT / gW, ice: gI / gW, imbalance: gImb / gW },
         Ts: f32(Ts), Ta: f32(TaC), ul, vl, uu, vu, uc, vc, ice, z, psa, sol: f32(sol2), t500, precip: pr, q: Float32Array.from(q, x => x * 1000),
@@ -894,12 +928,12 @@
       nstep += m; time += m * dt; acc.t += m * dt;
     }
     return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D },
-      gpu: { physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC }, fixed: { geo, elev, dzdx, dzdy, sol2, E }, thick: { hC, hU, hV }, albO, hemiW, sig },
+      gpu: { physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC }, fixed: { geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
       // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
       dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };
   }
 
-  const api = { createGCM, GDEFAULTS };
+  const api = { createGCM, GDEFAULTS, BIOMES };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ClimateGCM = api;
 })(typeof self !== 'undefined' ? self : this);

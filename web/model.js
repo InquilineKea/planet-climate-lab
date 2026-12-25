@@ -305,7 +305,24 @@
     return { params: p, geo, stepYear, state: () => ({ Ta, Tl, E, Tsfc }), stone, iceEdge, Do, blockedE, albO, hemiW, Abase, lat: Array.from(lat, v => v / DEG) };
   }
 
-  const api = { createModel, DEFAULTS, OCEAN, LAND, RIDGE, insolation };
+  // ---- star colour ---------------------------------------------------------------------------
+  // Fraction of a blackbody's light at wavelengths shorter than 0.7 micron (visible and ultraviolet).
+  function visibleFraction(teff) {
+    const x = 14387.77 / (0.7 * teff); let s = 0;
+    for (let n = 1; n < 60; n++) s += Math.exp(-n * x) * (x * x * x / n + 3 * x * x / (n * n) + 6 * x / (n * n * n) + 6 / (n * n * n * n));
+    return 15 / Math.pow(Math.PI, 4) * s;
+  }
+  const SUN_TEFF = 5772, band = (fv, vis, nir) => fv * vis + (1 - fv) * nir;
+  // Model parameters for a planet lit by a star of effective temperature teff, as two broad bands. Ice and snow are
+  // bright in the visible and dark in the near-infrared, clouds and air scatter a little less in the near-infrared,
+  // and water vapour absorbs there. Everything is scaled so that the Sun returns the default parameters.
+  function starParams(teff) {
+    const fv = visibleFraction(teff), f0 = visibleFraction(SUN_TEFF);
+    const ice = band(fv, 0.85, 0.35) / band(f0, 0.85, 0.35), sky = band(fv, 0.36, 0.27) / band(f0, 0.36, 0.27);
+    return { starTeff: teff, starFvis: fv, albIce: DEFAULTS.albIce * ice, albOcean0: DEFAULTS.albOcean0 * sky, albOcean2: DEFAULTS.albOcean2 * sky,
+      swAtm: Math.min(0.6, 0.3 * (1 - fv) / (1 - f0)) };
+  }
+  const api = { createModel, DEFAULTS, OCEAN, LAND, RIDGE, insolation, visibleFraction, starParams, SUN_TEFF };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ClimateModel = api;
 })(typeof self !== 'undefined' ? self : this);

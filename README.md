@@ -25,6 +25,13 @@ simplified, resolution is coarse, and runs are short.
   Rossby wave trains downstream. Two "Mountain-wave lab" worlds (a single mountain, a north-south
   wall) and the layers `Z500 eddy`, `Z500 eddy, 10-day mean` and `OMEGA500` show them. These are
   planetary-scale waves; lee waves behind individual ridges need a grid of a few kilometres.
+- **Biomes and albedo**: each land cell is classed from its running climate (ice, tundra, boreal
+  forest, temperate forest, grassland, desert, savanna, rainforest; a Köppen-like rule on the
+  warmest and coldest months and precipitation). Each biome has a visible and a near-infrared
+  albedo, which feeds back on the climate (switchable). Layers `BIOME` and `ALBEDO`.
+- **Star type**: F2 to M5. The star's temperature sets how much of its light is visible versus
+  near-infrared (blackbody, two bands), which changes the albedo of ice, snow, cloud and
+  vegetation and the share of sunlight absorbed in the air. Brightness is set separately.
 - **Waves**: a Wave brush drops a warm anomaly anywhere on the planet, and a Hovmöller
   (longitude-time) chart of surface pressure, precipitation or zonal wind at a chosen
   latitude band shows the response radiating away: equatorial Kelvin waves slant

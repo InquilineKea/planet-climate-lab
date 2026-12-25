@@ -71,6 +71,7 @@
   sel.value = presetKey;
 
   // ---- layers --------------------------------------------------------------------------
+  const BIOME = [['Ocean', '#10283f'], ['Ice', '#e8f0f8'], ['Tundra', '#b5b08a'], ['Boreal', '#3d6b52'], ['Temperate', '#4f9a4a'], ['Grass', '#c2cf7a'], ['Desert', '#e3c98a'], ['Savanna', '#a8a03c'], ['Rainforest', '#0f5a2a']];
   const CM = {
     thermal: [[0, '#2b0a4f'], [.15, '#3b4cc0'], [.35, '#7fb4f5'], [.5, '#f1f1e6'], [.65, '#f6c66a'], [.82, '#e2572b'], [1, '#6e0b1c']],
     rain: [[0, '#f3ecd6'], [.15, '#cfe6b8'], [.4, '#5fbf9b'], [.7, '#2374b8'], [1, '#2a1a6e']],
@@ -78,7 +79,8 @@
     gray: [[0, '#0b1a2a'], [1, '#ffffff']],
     div: [[0, '#143d8f'], [.5, '#f2f2f2'], [1, '#9c1c1c']],
     speed: [[0, '#0d1b2a'], [.3, '#1f6f8b'], [.6, '#9bd08a'], [.85, '#f6d743'], [1, '#f2603a']],
-    soil: [[0, '#c9a36a'], [.5, '#8fb360'], [1, '#1e6b52']]
+    soil: [[0, '#c9a36a'], [.5, '#8fb360'], [1, '#1e6b52']],
+    biome: BIOME.map((b, i) => [i / (BIOME.length - 1), b[1]])
   };
   const mag = (a, b) => { const o = new Float32Array(N); for (let k = 0; k < N; k++) o[k] = Math.hypot(a[k], b[k]); return o; };
   const LAYERS = {
@@ -92,6 +94,8 @@
     zed: { name: 'Z500 eddy · Mid-level height minus its zonal mean (waves)', unit: 'm', min: -200, max: 200, cm: 'div', get: s => s.zed },
     zedM: { name: 'Z500 eddy, 10-day mean · Standing waves (mountains, coasts)', unit: 'm', min: -150, max: 150, cm: 'div', get: s => s.zedM },
     om: { name: 'OMEGA500 · Mid-level vertical motion (blue = rising)', unit: 'hPa/day', min: -300, max: 300, cm: 'div', get: s => s.om },
+    biome: { name: 'BIOME · Vegetation zones (settle after one model year)', unit: '', min: 0, max: 8, cm: 'biome', land: true, get: s => s.biome },
+    alb: { name: 'ALBEDO · Share of sunlight reflected to space', unit: '', min: 0, max: 0.8, cm: 'gray', get: s => s.alb },
     sol: { name: 'SOLIN · Sunlight reaching the planet', unit: 'W/m²', min: 0, max: 1400, cm: 'speed', get: s => s.sol },
     elev: { name: 'PHIS · Terrain height', unit: 'm', min: 0, max: 8000, cm: 'soil', land: true, get: () => elev },
     wl: { name: 'UBOT/VBOT · Surface wind speed', unit: 'm/s', min: 0, max: 20, cm: 'speed', get: s => s.wl || (s.wl = mag(s.ul, s.vl)) },
@@ -119,6 +123,11 @@
     const c = $('legend'), g = c.getContext('2d'), L = LAYERS[layer], l = LUT[L.cm], w = c.width;
     g.clearRect(0, 0, w, c.height);
     if (layer === 'geo') return;
+    if (layer === 'biome') { // named swatches instead of a scale
+      const sw = (w - 20) / (BIOME.length - 1); g.font = '11px system-ui'; g.textAlign = 'center';
+      for (let i = 1; i < BIOME.length; i++) { g.fillStyle = BIOME[i][1]; g.fillRect(10 + (i - 1) * sw + 2, 0, sw - 4, 10); g.fillStyle = '#8696aa'; g.fillText(BIOME[i][0], 10 + (i - 0.5) * sw, 23); }
+      return;
+    }
     for (let x = 0; x < w - 40; x++) { const i = Math.floor(x / (w - 40) * 255) * 3; g.fillStyle = `rgb(${l[i]},${l[i + 1]},${l[i + 2]})`; g.fillRect(20 + x, 0, 1, 10); }
     g.fillStyle = '#8696aa'; g.font = '11px system-ui'; g.textAlign = 'center';
     for (let t = 0; t <= 8; t++) { const v = L.min + (L.max - L.min) * t / 8; g.fillText((Math.abs(v) < 10 && v % 1 ? v.toFixed(1) : v.toFixed(0)), 20 + (w - 40) * t / 8, 23); }
@@ -324,6 +333,9 @@
   };
   const rotDays = () => Math.pow(2, +$('rot').value) * 0.99727, yearDays = () => Math.pow(2, +$('year').value);
   function params() {
+    return Object.assign(ClimateModel.starParams(+$('star').value), { vegFeedback: $('veg').checked ? 1 : 0 }, baseParams());
+  }
+  function baseParams() {
     return { nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, init: $('init').value,
       radius: 6.371e6 * +$('radius').value, gravity: 9.81 * +$('gravity').value, rotDays: rotDays(), locked: $('locked').checked, yearDays: yearDays(), ecc: +$('ecc').value, psurf: 1e5 * Math.pow(2, +$('psurf').value), geoFlux: +$('geo').value, peri: +$('peri').value, fixSeason: $('season').value === '' ? null : +$('season').value,
       startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
@@ -337,10 +349,16 @@
   $('seasVar').onchange = () => drawSeasons();
   $('secVar').onchange = () => drawSection();
   const LIVE = { co2: 1, solar: 1, obl: 1, oht: 1 }, PLANET = { radius: 1, gravity: 1, rot: 1, year: 1, ecc: 1, psurf: 1, geo: 1, peri: 1 };
+  function starNote() {
+    const p = ClimateModel.starParams(+$('star').value);
+    $('starNote').textContent = `${Math.round(100 * p.starFvis)}% of its light is visible (Sun: ${Math.round(100 * ClimateModel.visibleFraction(ClimateModel.SUN_TEFF))}%). Ice and snow reflect ${Math.round(100 * p.albIce)}% of it.`;
+  }
   let restartTimer = 0;
   const restartSoon = () => { clearTimeout(restartTimer); restartTimer = setTimeout(start, 500); };
+  $('star').onchange = () => { starNote(); restartSoon(); }; $('veg').onchange = restartSoon; starNote();
   function setPlanet(pl) {
     const P = Object.assign({}, TR.EARTH, pl);
+    $('star').value = String(P.star || 5772); starNote();
     $('radius').value = P.radius; $('gravity').value = P.gravity; $('rot').value = Math.log2(P.rotDays / 0.99727); $('locked').checked = P.locked;
     $('year').value = Math.log2(P.yearDays); $('ecc').value = P.ecc; $('psurf').value = Math.log2(P.psurf); $('solar').value = P.flux; $('obl').value = P.obliquity; $('co2').value = P.co2; $('geo').value = P.geoFlux; $('peri').value = P.peri; $('season').value = '';
     for (const id of Object.keys(fmt)) if ($(id + 'O')) $(id + 'O').textContent = fmt[id]($(id).value);

@@ -51,6 +51,10 @@
     <p class="hint">Changing the planet restarts the model.</p>
     <h2>Forcing</h2>
     <label>CO₂ (× reference) <output id="co2O"></output><input type="range" id="co2" min="-3" max="12" step="0.25" value="0"></label>
+    <label title="The star's colour. Redder stars put more of their light in the near-infrared, where ice and snow are darker, air scatters less and water vapour absorbs more. The amount of light is set separately by Stellar flux. Changing it restarts the run">Star type
+      <select id="star"><option value="6890">F2 · 6890 K (bluer, hotter)</option><option value="6540">F5 · 6540 K</option><option value="5860">G1 · 5860 K</option><option value="5772" selected>G2 · 5772 K (the Sun)</option><option value="5480">G8 · 5480 K</option><option value="5170">K1 · 5170 K</option><option value="4830">K3 · 4830 K</option><option value="4440">K5 · 4440 K</option><option value="3850">M0 · 3850 K</option><option value="3560">M2 · 3560 K (red dwarf)</option><option value="3060">M5 · 3060 K</option></select></label>
+    <p class="hint" id="starNote"></p>
+    <label class="chk" title="Vegetation zones are diagnosed from each land cell's running climate. With this on, their albedo (dark forest, bright desert) feeds back on the climate. Changing it restarts the run"><input type="checkbox" id="veg" checked> Biome albedo feedback</label>
     <label>Stellar flux (% of Earth's) <output id="solarO"></output><input type="range" id="solar" min="0" max="200" step="0.5" value="100"></label>
     <label>Obliquity (°) <output id="oblO"></output><input type="range" id="obl" min="0" max="90" step="0.5" value="23.5"></label>
     <label>Deep-ocean heat transport (×) <output id="ohtO"></output><input type="range" id="oht" min="0" max="2" step="0.05" value="1"></label>
