@@ -11,7 +11,7 @@ Levels <select id="lev"><option>2</option><option selected>8</option><option>20<
 <button id="go">Run</button></p>
 <table id="out"><tr><th>Grid</th><th>Levels</th><th>GPU ms/step</th><th>CPU ms/step</th><th>Speed-up</th><th>GPU model days/s</th><th>max |Δu| after 1 day (m/s)</th><th>max |Δθ| (K)</th></tr></table>
 <pre id="log"></pre>
-<script src="model.js"></script><script src="gcm.js"></script><script src="gpu-dyn.js"></script>
+<script src="model.js"></script><script src="terrain.js"></script><script src="gcm.js"></script><script src="gpu-dyn.js"></script>
 <script>
 const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
 let device = null, adapterInfo = '';
@@ -66,15 +66,22 @@ function stats(g) {
 }
 async function fullTest(nlat, nlon, nlev, days, opts) {
   opts = opts || {};
-  const dev = await getDevice(), geo = opts.geo ? Uint8Array.from(opts.geo) : new Uint8Array(nlat * nlon);
+  const dev = await getDevice(); let geo = opts.geo ? Uint8Array.from(opts.geo) : new Uint8Array(nlat * nlon), elev = null;
+  if (opts.terrain) { const f = ClimateTerrain.flood(ClimateTerrain.generate(opts.terrain, 1, nlat, nlon), opts.land || 0.03, nlat, nlon); geo = f.geo; elev = f.elev; }
   const par = Object.assign({ nlat, nlon, nlev }, opts.params || {});
-  const g = ClimateGCM.createGCM(par, geo), gpu = await GPUDyn.createGPUDyn(g, dev, { physics: true });
+  const g = ClimateGCM.createGCM(par, geo, null, elev), gpu = await GPUDyn.createGPUDyn(g, dev, { physics: true });
   const steps = Math.ceil(days * g.stepsPerDay / gpu.chunk) * gpu.chunk, res = { nlat, nlon, nlev, steps, adapter: adapterInfo };
   await gpu.advance(gpu.chunk);
   let t0 = performance.now(); await gpu.advance(steps - gpu.chunk); res.gpuMsPerStep = (performance.now() - t0) / (steps - gpu.chunk);
   res.gpuDaysPerSec = 1000 / (res.gpuMsPerStep * g.stepsPerDay); res.gpu = stats(g);
+  if (opts.meanDays) { // time-mean eddy height and rain: rows at the requested latitudes, every 10 degrees of longitude
+    const m = new Float64Array(nlat * nlon), mp = new Float64Array(nlat * nlon), spd = Math.ceil(g.stepsPerDay / gpu.chunk) * gpu.chunk;
+    for (let dd = 0; dd < opts.meanDays; dd++) { await gpu.advance(spd); const sn = g.snapshot(); for (let k = 0; k < m.length; k++) { m[k] += sn.zed[k] / opts.meanDays; mp[k] += sn.precip[k] / opts.meanDays; } }
+    res.gpu2 = stats(g); res.rows = {};
+    for (const la of opts.lats || [32, 42, 52, 62]) { const j = Math.floor((la + 90) / 180 * nlat); res.rows['Z' + la] = Array.from({ length: 36 }, (_, c) => Math.round(m[j * nlon + c * nlon / 36])).join(' '); res.rows['P' + la] = Array.from({ length: 36 }, (_, c) => Math.round(10 * mp[j * nlon + c * nlon / 36])).join(' '); }
+  }
   if (opts.cpu !== false) {
-    const c = ClimateGCM.createGCM(par, geo), cs = opts.cpuSteps || steps;
+    const c = ClimateGCM.createGCM(par, geo, null, elev), cs = opts.cpuSteps || steps;
     t0 = performance.now(); c.step(cs); res.cpuMsPerStep = (performance.now() - t0) / cs; res.cpuSteps = cs; res.cpu = stats(c);
     res.speedup = res.cpuMsPerStep / res.gpuMsPerStep;
   }

@@ -1,7 +1,7 @@
 // node tools/modern.js <days> [nlev] [nlat]: modern Earth with real topography, stability check
 const EBM = require('../web/model.js'), GCM = require('../web/gcm.js');
 const ED = require('../web/earthdata.js').EarthData;
-const nlat = +(process.argv[4] || 36), nlon = 2 * nlat, N = nlat * nlon;
+const nlat = +(process.argv[4] || 36), nlon = +(process.env.NLON || 2 * nlat), N = nlat * nlon;
 function sampleMask(key) {
   const bits = ED.decodeMask(ED.masks[key]), MF = ED.META, g = new Uint8Array(N), cnt = new Uint16Array(N), lnd = new Uint16Array(N);
   for (let jf = 0; jf < MF.maskNlat; jf++) {
@@ -30,7 +30,7 @@ const geo = sampleMask('modern'), elev = sampleElev();
 let em = 0; for (let k = 0; k < N; k++) em = Math.max(em, elev[k]);
 const params = { nlat, nlon, nlev: +(process.argv[3] || 8) };
 const e = EBM.createModel(params, geo); for (let y = 0; y < 30; y++) e.stepYear();
-const g = GCM.createGCM(params, geo, e.state(), elev);
+const g = GCM.createGCM(Object.assign(params, JSON.parse(process.env.GP || "{}")), geo, e.state(), elev);
 const days = +(process.argv[2] || 60), t0 = Date.now();
 let out = '';
 for (let d = 0; d < days; d += 20) {

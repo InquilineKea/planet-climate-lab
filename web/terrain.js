@@ -20,7 +20,9 @@
     craters: { name: 'Cratered' },
     dichotomy: { name: 'Hemispheric dichotomy with volcanoes' },
     belt: { name: 'Equatorial mountain belt' },
-    eyeball: { name: 'Substellar continent' }
+    eyeball: { name: 'Substellar continent' },
+    peak: { name: 'Single mountain at 40°N' },
+    wall: { name: 'North-south mountain wall' }
   };
   function generate(kind, seed, nlat, nlon) {
     const n = nlat * nlon, h = new Float32Array(n), r = rng(seed * 7919 + 13);
@@ -50,6 +52,8 @@
           for (const c of vol) { const d = Math.acos(Math.max(-1, Math.min(1, x * c[0][0] + y * c[0][1] + z * c[0][2]))) / c[1]; v += c[2] * Math.exp(-d * d); }
         } else if (kind === 'belt') v = 5000 * Math.exp(-Math.pow((la / DEG + 8 * b) / 14, 2)) - 1500 + 500 * b + 300 * f;
         else if (kind === 'eyeball') { const d = Math.acos(Math.max(-1, Math.min(1, z))) / DEG; v = 3500 * Math.exp(-Math.pow(d / 38, 2)) - 1200 + 500 * b + 300 * f; }
+        else if (kind === 'peak') { const d = Math.acos(Math.max(-1, Math.min(1, Math.sin(40 * DEG) * y + Math.cos(40 * DEG) * z))) / DEG; v = 5000 * Math.exp(-Math.pow(d / 14, 2)); }
+        else if (kind === 'wall') { const lod = lo / DEG * cl, lad = la / DEG; v = 4500 * Math.exp(-Math.pow(lod / 7, 2)) * Math.exp(-Math.pow((lad - 40) / 22, 4)); }
         else v = 0;
         h[j * nlon + i] = v;
       }
@@ -110,7 +114,11 @@
     cratered: { name: 'Cratered moon-sized world', desc: 'Small, low gravity, thin half-bar atmosphere; crater basins hold the seas.',
       terrain: 'craters', seed: 9, land: 0.6, planet: { radius: 0.45, gravity: 0.3, psurf: 0.5, rotDays: 1.5 } },
     belt: { name: 'Equatorial mountain-belt world', desc: 'A 5 km high range rings the equator between two polar oceans.',
-      terrain: 'belt', seed: 1, land: 0.3, planet: {} }
+      terrain: 'belt', seed: 1, land: 0.3, planet: {} },
+    peakwave: { name: 'Mountain-wave lab: one mountain', group: 'Wave experiments', desc: 'An ocean planet with a single 4 km mountain at 40°N. The westerlies have to go over and around it, which sets up a standing Rossby wave train downstream. Pick the "Z500 eddy" layers to see it.',
+      terrain: 'peak', seed: 1, land: 0.03, planet: {} },
+    wallwave: { name: 'Mountain-wave lab: mountain wall', group: 'Wave experiments', desc: 'An ocean planet with one north-south range from 20°N to 60°N, like the Rockies. Look for the ridge over the mountains and the trough in their lee in the "Z500 eddy" layers.',
+      terrain: 'wall', seed: 1, land: 0.03, planet: {} }
   };
   const api = { KINDS, WORLDS, EARTH, generate, flood };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

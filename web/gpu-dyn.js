@@ -38,6 +38,7 @@ const gP: u32 = ${gP}u; const gK: u32 = ${gK}u; const gW: u32 = ${gW}u; const gZ
 const cC: u32 = ${cC}u; const cE: u32 = ${cE}u; const cF: u32 = ${cF}u; const cDx: u32 = ${cDx}u; const cDxE: u32 = ${cDxE}u;
 const cPI: u32 = ${cPI}u; const cPIh: u32 = ${cPIh}u; const cLo: u32 = ${cLo}u; const cHi: u32 = ${cHi}u; const cFC: u32 = ${cFC}u; const cFE: u32 = ${cFE}u; const cSig: u32 = ${cSig}u; const cAlb: u32 = ${cAlb}u; const cHW: u32 = ${cHW}u;
 const kC: u32 = ${kC}u; const kE: u32 = ${kE}u;
+const hC: u32 = 0u; const hU: u32 = ${NL * n}u; const hV: u32 = ${2 * NL * n}u; // open fraction of cells and faces (terrain)
 const CLASSIC: bool = ${d.CLASSIC ? 'true' : 'false'};
 const RE: f32 = ${fl(d.RE)}; const DLAM: f32 = ${fl(d.dlam)}; const DPHI: f32 = ${fl(d.dphi)}; const DY: f32 = ${fl(d.dy)};
 const C2: f32 = ${fl(d.c2)}; const CP: f32 = ${fl(d.CP)}; const PI1: f32 = ${fl(d.PI1)}; const NU: f32 = ${fl(d.NU)};
@@ -48,6 +49,7 @@ fn gidx(g: vec3<u32>) -> u32 { return g.x + g.y * STRIDE; }
 @group(0) @binding(0) var<storage, read> S: array<f32>;
 @group(0) @binding(1) var<storage, read_write> G: array<f32>;
 @group(0) @binding(2) var<storage, read> C: array<f32>;
+@group(0) @binding(3) var<storage, read> H: array<f32>;
 @compute @workgroup_size(${WS}) fn diag(@builtin(global_invocation_id) g: vec3<u32>) {
   let k = gidx(g); if (k >= N) { return; }
   let j = k / NLON; let i = k % NLON; let o = j * NLON; let ip = o + select(i + 1u, 0u, i + 1u == NLON);
@@ -56,7 +58,7 @@ fn gidx(g: vec3<u32>) -> u32 { return g.x + g.y * STRIDE; }
   for (var l = 0u; l < NL; l++) {
     let a = S[oU + l * N + k]; let b = S[oU + l * N + ip]; let c = S[oV + l * NV + k]; let d = S[oV + l * NV + k + NLON];
     G[gK + l * N + k] = 0.25 * (a * a + b * b) + ic * (c * c * ce + d * d * cn);
-    w += ((b - a) / DLAM + (d * cn - c * ce) / DPHI) * rd;
+    w += ((b * H[hU + l * N + ip] - a * H[hU + l * N + k]) / DLAM + (d * cn * H[hV + l * NV + k + NLON] - c * ce * H[hV + l * NV + k]) / DPHI) * rd;
     G[gW + l * N + k] = w;
   }
   var p = C2 * S[oE + k] + CP * S[oT + NB * N + k] * (1.0 - PI1);
@@ -85,6 +87,7 @@ fn gidx(g: vec3<u32>) -> u32 { return g.x + g.y * STRIDE; }
 @group(0) @binding(1) var<storage, read> G: array<f32>;
 @group(0) @binding(2) var<storage, read> C: array<f32>;
 @group(0) @binding(3) var<storage, read_write> R: array<f32>;
+@group(0) @binding(4) var<storage, read> H: array<f32>;
 fn lapC(b: u32, j: u32, k: u32, ip: u32, im: u32) -> f32 {
   let dx = C[cDx + j]; let ry = NU / (C[cC + j] * DY * DY); let c = S[b + k];
   var s = NU / (dx * dx) * (S[b + ip] - 2.0 * c + S[b + im]);
@@ -108,8 +111,10 @@ fn lapC(b: u32, j: u32, k: u32, ip: u32, im: u32) -> f32 {
     let ub = 0.25 * (uw + ue + S[bu + ks] + S[bu + ip - NLON]);
     dv = -0.5 * (G[bz + k] + G[bz + ip]) * ub - (G[bp + k] - G[bp + ks] + G[bk + k] - G[bk + ks]) * ry;
   }
-  let vs = vk * ce; let vn = vnn * cn; let t = S[bt + k];
-  let fx = ue * 0.5 * (t + S[bt + ip]) - uw * 0.5 * (t + S[bt + im]);
+  let bhu = hU + l * N; let bhv = hV + l * NV; let hc = H[hC + x];
+  let ueh = ue * H[bhu + ip]; let uwh = uw * H[bhu + k]; // mass fluxes through the open part of each face
+  let vs = vk * ce * H[bhv + k]; let vn = vnn * cn * H[bhv + kn]; let t = S[bt + k];
+  let fx = ueh * 0.5 * (t + S[bt + ip]) - uwh * 0.5 * (t + S[bt + im]);
   var fy = 0.0;
   if (j < NLAT - 1u) { fy += vn * 0.5 * (t + S[bt + kn]); }
   if (j > 0u) { fy -= vs * 0.5 * (t + S[bt + ks]); }
@@ -131,7 +136,7 @@ fn lapC(b: u32, j: u32, k: u32, ip: u32, im: u32) -> f32 {
     if (j > 0u) { let de = 0.5 * (wa + G[bw - N + ks]); if (!(de > 0.0)) { dv += de * (vk - S[bv - NV + k]); } }
   }
   du += lapC(bu, j, k, ip, im);
-  dth += lapC(bt, j, k, ip, im);
+  dth = dth / hc + lapC(bt, j, k, ip, im);
   if (j > 0u) {
     let dx = C[cDxE + j]; let c = vk;
     dv += NU / (dx * dx) * (S[bv + ip] - 2.0 * c + S[bv + im]) + NU / (ce * DY * DY) * (cc * (vnn - c) - C[cC + j - 1u] * (c - S[bv + ks]));
@@ -141,7 +146,7 @@ fn lapC(b: u32, j: u32, k: u32, ip: u32, im: u32) -> f32 {
   // moisture, upwind
   if (!CLASSIC || l == NB) {
     let m = select(l, 0u, CLASSIC); let bq = oQ + m * N; let qc = S[bq + k];
-    let qx = ue * select(S[bq + ip], qc, ue > 0.0) - uw * select(qc, S[bq + im], uw > 0.0);
+    let qx = ueh * select(S[bq + ip], qc, ue > 0.0) - uwh * select(qc, S[bq + im], uw > 0.0);
     var qy = 0.0;
     if (j < NLAT - 1u) { qy += vn * select(S[bq + kn], qc, vn > 0.0); }
     if (j > 0u) { qy -= vs * select(qc, S[bq + ks], vs > 0.0); }
@@ -151,7 +156,7 @@ fn lapC(b: u32, j: u32, k: u32, ip: u32, im: u32) -> f32 {
       if (l < NB && wl > 0.0) { s += wl * S[bq + N + k]; } else { s += wl * qc; }
       if (l > 0u) { let wa = G[bw - N + k]; s -= wa * select(S[bq - N + k], qc, wa > 0.0); }
     }
-    R[bq + k] = s + lapC(bq, j, k, ip, im);
+    R[bq + k] = s / hc + lapC(bq, j, k, ip, im);
   }
 }`;
     const FILT = HEAD + `
@@ -377,6 +382,9 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
 }`;
     const SU = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
     const buf = (len, usage) => device.createBuffer({ size: Math.ceil(len / 4) * 16, usage: usage || SU });
+    const bH = buf(2 * NL * n + NL * nv), hA = new Float32Array(2 * NL * n + NL * nv);
+    function uploadThick() { const t = gcm.gpu.thick; for (let l = 0; l < NL; l++) { hA.set(t.hC[l], l * n); hA.set(t.hU[l], NL * n + l * n); hA.set(t.hV[l], 2 * NL * n + l * nv); } device.queue.writeBuffer(bH, 0, hA); }
+    uploadThick();
     const bS = buf(NS), bG = buf(NG), bR = buf(NS), bT = [buf(NS), buf(NS), buf(NS)], bC = buf(NC), bK = buf(KERN.length);
     const bRead = device.createBuffer({ size: Math.ceil(NS / 4) * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(bC, 0, C); device.queue.writeBuffer(bK, 0, KERN);
@@ -397,7 +405,7 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
     const bSF = buf(NSF * n), bST = buf(FXN.length * n), bPP = buf(PN.length);
     const bReadSF = device.createBuffer({ size: Math.ceil(NSF * n / 4) * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const bg = (p, bufs) => device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: bufs.map((b, i) => ({ binding: i, resource: { buffer: b } })) });
-    const gDiag = bg(pDiag, [bS, bG, bC]), gVort = bg(pVort, [bS, bG, bC]), gTend = bg(pTend, [bS, bG, bC, bR]);
+    const gDiag = bg(pDiag, [bS, bG, bC, bH]), gVort = bg(pVort, [bS, bG, bC]), gTend = bg(pTend, [bS, bG, bC, bR, bH]);
     const gFiltT = bT.map((t) => bg(pFilt, [bR, t, bC, bK, rAll])), gFiltS = bg(pFilt, [bS, bR, bC, bK, rState]), gFiltTh = bg(pFilt, [bS, bR, bC, bK, rTh]);
     const gPhys = PHYS_ON ? bg(pPhys, [bS, bG, bC, bSF, bST, bPP]) : null, gDrag = PHYS_ON ? bg(pDrag, [bS, bC, bST, bPP]) : null;
     const gUpd = []; // [ring position][coefficient set]
@@ -440,7 +448,7 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
     const gp = gcm.gpu, sfA = new Float32Array(NSF * n), stA = new Float32Array(FXN.length * n), ppA = new Float32Array(PN.length);
     let rev = -1;
     function uploadAll() {
-      upload();
+      upload(); uploadThick();
       SFN.forEach((k, i) => sfA.set(gp.sfc[k], i * n)); sfA.fill(0, SFN.length * n);
       device.queue.writeBuffer(bSF, 0, sfA);
       FXN.forEach((k, i) => stA.set(gp.fixed[k], i * n));
@@ -473,7 +481,7 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
       }
     }
     if (!PHYS_ON) upload();
-    const destroy = () => { for (const b of [bS, bG, bR, ...bT, bC, bK, bRead, bSF, bST, bPP, bReadSF, rAll, rState, rTh, ...coefs]) b.destroy(); };
+    const destroy = () => { for (const b of [bH, bS, bG, bR, ...bT, bC, bK, bRead, bSF, bST, bPP, bReadSF, rAll, rState, rTh, ...coefs]) b.destroy(); };
     return { step, upload, download, advance, destroy, chunk: CHUNK, done: () => device.queue.onSubmittedWorkDone(), layout: { oU, oV, oT, oE, oQ, NS, n, nv, NL, NQ } };
   }
   root.GPUDyn = { createGPUDyn };

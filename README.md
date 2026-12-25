@@ -19,6 +19,12 @@ simplified, resolution is coarse, and runs are short.
   the diagnostics, plus modern Earth with real ETOPO topography and paleo continental
   masks back to 750 Ma, all rasterised at 0.5 degrees and aggregated natively onto each
   model grid (reconstructed with the Merdith et al. 2021 plate model via GPLately).
+- **Mountains in the dynamics**: terrain walls off the lowest part of the air column (the faces
+  between grid cells narrow by the share of air mass the terrain displaces), so wind has to rise
+  over or turn around mountains. This produces forced ascent on windward slopes and standing
+  Rossby wave trains downstream. Two "Mountain-wave lab" worlds (a single mountain, a north-south
+  wall) and the layers `Z500 eddy`, `Z500 eddy, 10-day mean` and `OMEGA500` show them. These are
+  planetary-scale waves; lee waves behind individual ridges need a grid of a few kilometres.
 - **Waves**: a Wave brush drops a warm anomaly anywhere on the planet, and a Hovmöller
   (longitude-time) chart of surface pressure, precipitation or zonal wind at a chosen
   latitude band shows the response radiating away: equatorial Kelvin waves slant

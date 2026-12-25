@@ -56,9 +56,9 @@
     };
   }
   const TR = ClimateTerrain;
-  for (const [k, v] of Object.entries(TR.WORLDS)) presets[k] = { name: v.name, desc: v.desc, group: 'Exoplanets', world: v };
+  for (const [k, v] of Object.entries(TR.WORLDS)) presets[k] = { name: v.name, desc: v.desc, group: v.group || 'Exoplanets', world: v };
   const sel = $('preset');
-  for (const grp of ['Idealized', 'Earth through time', 'Exoplanets']) {
+  for (const grp of ['Idealized', 'Earth through time', 'Wave experiments', 'Exoplanets']) {
     const og = document.createElement('optgroup'); og.label = grp;
     for (const [k, v] of Object.entries(presets)) if (v.group === grp) { const o = document.createElement('option'); o.value = k; o.textContent = v.name; og.appendChild(o); }
     sel.appendChild(og);
@@ -89,6 +89,9 @@
     q: { name: 'Q · Humidity (lower level)', unit: 'g/kg', min: 0, max: 14, cm: 'vapor', get: s => s.q },
     cloud: { name: 'CLDTOT · Cloud cover', unit: '', min: 0, max: 1, cm: 'gray', get: s => s.cloud },
     ps: { name: 'PSL · Surface pressure anomaly', unit: 'hPa', min: -30, max: 30, cm: 'div', get: s => s.psa },
+    zed: { name: 'Z500 eddy · Mid-level height minus its zonal mean (waves)', unit: 'm', min: -200, max: 200, cm: 'div', get: s => s.zed },
+    zedM: { name: 'Z500 eddy, 10-day mean · Standing waves (mountains, coasts)', unit: 'm', min: -150, max: 150, cm: 'div', get: s => s.zedM },
+    om: { name: 'OMEGA500 · Mid-level vertical motion (blue = rising)', unit: 'hPa/day', min: -300, max: 300, cm: 'div', get: s => s.om },
     sol: { name: 'SOLIN · Sunlight reaching the planet', unit: 'W/m²', min: 0, max: 1400, cm: 'speed', get: s => s.sol },
     elev: { name: 'PHIS · Terrain height', unit: 'm', min: 0, max: 8000, cm: 'soil', land: true, get: () => elev },
     wl: { name: 'UBOT/VBOT · Surface wind speed', unit: 'm/s', min: 0, max: 20, cm: 'speed', get: s => s.wl || (s.wl = mag(s.ul, s.vl)) },
@@ -407,7 +410,8 @@
         average(); drawCharts();
       }
     };
-    worker.postMessage({ cmd: 'init', params: params(), geo, elev, spinYears: 30, paused, gpu: USE_GPU });
+    worker.postMessage({ cmd: 'init', params: Object.assign(params(), QS.get('topo') === '0' ? { topoDyn: 0 } : {}), // ?topo=0: terrain only changes drag, rain and temperature
+      geo, elev, spinYears: 30, paused, gpu: USE_GPU });
     worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[speed]));
   }
   const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];
