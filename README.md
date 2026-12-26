@@ -5,6 +5,13 @@ with moisture, convection and precipitation, coupled to sea ice, soil moisture a
 wind-driven ocean, rendered on a rotatable WebGL globe. Runs entirely client-side in
 JavaScript (the model itself lives in a Web Worker).
 
+**Preliminary, AI-assisted work; not peer reviewed.** The model, the radiation
+fits and this README were written by the Devin coding agent over 2026-12-13 to
+2026-12-26; apart from this disclosure, every commit that carries content is the agent's. The human
+contribution was the specification. The comparisons against RRTMG and against
+Enderton & Marshall (2009) described below are the agent's own checks, not
+independent validation.
+
 It is a teaching and exploration tool, **not** a validated research GCM: physics is heavily
 simplified, resolution is coarse, and runs are short.
 
