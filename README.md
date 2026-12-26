@@ -32,6 +32,19 @@ simplified, resolution is coarse, and runs are short.
 - **Star type**: F2 to M5. The star's temperature sets how much of its light is visible versus
   near-infrared (blackbody, two bands), which changes the albedo of ice, snow, cloud and
   vegetation and the share of sunlight absorbed in the air. Brightness is set separately.
+- **Banded radiation with adjustable composition** (experimental, CPU only, 4 or more levels):
+  choose Radiation = Banded to replace the fitted formulas with a two-stream calculation through
+  every layer, in 6 shortwave and 11 longwave bands. H2O, CO2, CH4 and O3 absorb; air
+  (Rayleigh), clouds and an aerosol layer scatter; the star's blackbody sets the light in each
+  shortwave band. Sliders set CO2, methane, ozone and the water vapour the radiation sees, and
+  an aerosol layer (sulfate, dust, soot, volcanic, organic haze) with its optical depth. The band
+  coefficients are fitted to clear-sky RRTMG fluxes (`tools/rad/`, needs `climlab`); on independent
+  columns the fit is within about 1 to 3 W/m2 clear-sky and 6 to 17 W/m2 in shortwave under
+  cloud. It is not RRTMG or a Fu-Liou scheme: clouds are diagnosed from humidity and ascent,
+  aerosols act on sunlight only, and gas amounts far outside the fitted range (CO2 35 ppm to
+  1.8%) are extrapolated. `node tools/rad/check.js tools/rad/ref_check.json` compares against the reference columns,
+  `node tools/rad/forcing.js` prints single-column forcings, `node tools/radrun.js aqua 90`
+  runs the model with it.
 - **Changing spin and tilt**: the rotation period can drift from one value to another over a set
   number of planet years (Coriolis force and day length follow, on CPU and GPU), and the obliquity
   can swing around its set value on a chosen period, Milankovitch-style. An inset beside the globe

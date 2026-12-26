@@ -1,4 +1,4 @@
-importScripts('model.js', 'gcm.js', 'gpu-dyn.js');
+importScripts('model.js', 'rad-coef.js', 'rad.js', 'gcm.js', 'gpu-dyn.js');
 let gcm = null, token = 0, paused = false, stepsPerPost = 30, delay = 0, lastMeanDay = 0, daysDone = 0;
 let MEAN_DAYS = 30;
 let gpu = null, gpuDevice = null, busy = false, pending = []; // gpu: WebGPU driver for this run, or null to step on the CPU

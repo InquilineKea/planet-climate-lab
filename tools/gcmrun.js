@@ -1,6 +1,6 @@
 const EBM = require('../web/model.js'), GCM = require('../web/gcm.js'), PRE = require('../web/presets.js');
 const name = process.argv[2] || 'aqua', days = +(process.argv[3] || 100);
-const params = {}; for (const a of process.argv.slice(4)) { const [k, v] = a.split('='); params[k] = +v; }
+const params = {}; for (const a of process.argv.slice(4)) { const [k, v] = a.split('='); params[k] = isNaN(+v) ? v : +v; }
 const geo = PRE.IDEALIZED[name].make(36, 72);
 const e = EBM.createModel(params, geo); for (let y = 0; y < 40; y++) e.stepYear();
 const g = GCM.createGCM(Object.assign({ oht: 1 }, params), geo, e.state());

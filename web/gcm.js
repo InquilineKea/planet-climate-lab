@@ -5,7 +5,9 @@
    energy balance model in model.js (fitted to Enderton & Marshall 2009). */
 (function (root) {
   'use strict';
-  const EBM = (typeof module !== 'undefined' && module.exports) ? require('./model.js') : root.ClimateModel;
+  const NODE = typeof module !== 'undefined' && module.exports;
+  const EBM = NODE ? require('./model.js') : root.ClimateModel;
+  const Rad = NODE ? require('./rad.js') : root.Rad, RadCoef = NODE ? require('./rad-coef.js') : root.RadCoef;
   const DEG = Math.PI / 180, RE_EARTH = 6.371e6, CP = 1004, RD = 287, RV = 461.5, LV = 2.5e6;
   const KAP = RD / CP;
   const PIC0 = Math.pow(0.25, KAP), PIC1 = Math.pow(0.75, KAP); // Exner function at 250 and 750 hPa (reference for the minimum stratification)
@@ -56,6 +58,22 @@
     oblAmp: 0, oblPeriodYr: 20, // obliquity cycle: swing in degrees and period in planet years
     rotEnd: null, rotRampYr: 10, // rotation drift: final sidereal period in days (null = constant) and the years it takes
     nlev: 2,             // number of equal-mass levels (even)
+    // banded two-stream radiation (rad.js), multi-level runs only. co2 above stays a multiple of 280 ppm
+    radScheme: 'simple', // 'banded': gas-by-gas bands with clouds and aerosols instead of the fitted formulas
+    radHours: 3,         // model hours between radiation calls
+    ch4ppm: 0.8, o3Scale: 1, h2oScale: 1, // methane (ppm), ozone and water vapour as seen by the radiation (multiples of the model's own)
+    starTeff: 5772,      // K, sets the share of the star's light in each shortwave band
+    aerType: 'none', aerTau: 0, // aerosol layer: kind (Rad.AEROSOLS) and optical depth at 550 nm
+    // clouds for the banded scheme are diagnosed per layer: humid air (above cldRH) is cloudy where it is rising, plus a
+    // background amount (more of it near the surface) and convective cloud where it rains
+    cldRH: 0.7,          // relative humidity at which layer cloud starts to form
+    cldMax: 0.85,        // largest layer cloud fraction, reached where the air rises faster than cldOmega
+    cldOmega: 0.1,       // Pa s-1
+    cldLow: 0.4, cldBack: 0.05, // background cloud fraction of saturated air below sigma 0.75, and above
+    cldWater: 0.14,      // in-cloud condensate as a fraction of the layer's saturation vapour path
+    cldCap: 90,          // g m-2, largest in-cloud condensate path per layer
+    cldConv: 0.25,       // extra cloud fraction in the lower and middle troposphere at 10 mm/day of rain
+    oceanAlb: 0.06,
     tauStrat: 10,        // days, relaxation of cold upper levels toward a radiative skin temperature
     tStrat: 210,         // K, skin temperature at an outgoing longwave of 240 W m-2
     tauMix: 1,           // days, boundary-layer moisture mixing time over mixDepth
@@ -396,11 +414,11 @@
     }
     let tN = 15, tS = 15;
     const precip = F(), evap = F(), cloud = F(), TaC = F(), taux = F(), tauy = F(), olrF = F(), asrF = F(), netSfc = F();
-    const sol2 = F(), lamC = new Float64Array(nlon);
+    const sol2 = F(), lamC = new Float64Array(nlon), muBar = new Float64Array(nlat).fill(0.5);
     for (let i = 0; i < nlon; i++) lamC[i] = -Math.PI + (i + 0.5) * dlam;
     const M0 = (function () { const e = p.ecc, v0 = -p.peri * DEG, E0 = 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(v0 / 2), Math.sqrt(1 + e) * Math.cos(v0 / 2)); return E0 - e * Math.sin(E0); })();
     const orb = { ls: 0, dec: 0, r: 1, phase: 0 };
-    let sunLon = 0, sunT = 0, oblNow = p.obliquity;
+    let sunLon = 0, sunT = 0, oblNow = p.obliquity, solS = p.S0;
     function setRotation() {
       const f = Math.min(1, Math.max(0, time / (p.rotRampYr * yearSec)));
       rotNow = p.rotDays * Math.pow(p.rotEnd / p.rotDays, f);
@@ -421,8 +439,11 @@
       const nu = 2 * Math.atan2(Math.sqrt(1 + e) * Math.sin(Ea / 2), Math.sqrt(1 - e) * Math.cos(Ea / 2)), Ls = nu + p.peri * DEG;
       const rr = 1 - e * Math.cos(Ea), S = p.S0 / (rr * rr);
       orb.ls = ((Ls / DEG) % 360 + 360) % 360; orb.dec = Math.asin(Math.sin(oblNow * DEG) * Math.sin(Ls)) / DEG; orb.r = rr; orb.phase = ((tOrb / yearSec) % 1 + 1) % 1;
+      solS = S;
       if (!diurnal) {
-        for (let j = 0; j < nlat; j++) { const s = EBM.insolation(S, oblNow, lat[j], Ls / (2 * Math.PI)); sol[j] = s; for (let i = 0; i < nlon; i++) sol2[j * nlon + i] = s; }
+        const dc = Math.asin(Math.sin(oblNow * DEG) * Math.sin(Ls));
+        for (let j = 0; j < nlat; j++) { const s = EBM.insolation(S, oblNow, lat[j], Ls / (2 * Math.PI)); sol[j] = s;
+          const x = -Math.tan(lat[j]) * Math.tan(dc), h0 = x >= 1 ? 0 : x <= -1 ? Math.PI : Math.acos(x); muBar[j] = h0 > 0 ? Math.min(1, Math.max(0.05, s * Math.PI / (S * h0))) : 0.05; /* daytime-mean height of the star */ for (let i = 0; i < nlon; i++) sol2[j * nlon + i] = s; }
         return;
       }
       const dec = Math.asin(Math.sin(oblNow * DEG) * Math.sin(Ls)), sd = Math.sin(dec), cd = Math.cos(dec);
@@ -434,7 +455,67 @@
       }
     }
     const cT = new Float64Array(NL), cQ = new Float64Array(NL), cZ = new Float64Array(NL), cD = new Float64Array(NL);
+    // ---- banded radiation: called every radHours for every column; between calls the layer heating rates, the share of
+    // sunlight reaching the surface and the downward longwave are held, and the surface longwave is linearised about the surface temperature
+    const BAND = p.radScheme === 'banded' && !CLASSIC && !!Rad && !!RadCoef;
+    const radH = [], wBar = [], radSw = F(), radL0 = F(), radKl = F(), radTs = F(), cldTot = F(), radEvery = Math.max(1, Math.round(p.radHours * 3600 / dt));
+    let radCol = null, radIn = null, aerSpec = null;
+    if (BAND) {
+      for (let l = 0; l < NL; l++) { radH.push(F()); wBar.push(F()); }
+      radCol = Rad.create(RadCoef, NL);
+      const pl = new Float64Array(NL), dpl = new Float64Array(NL).fill(PS / NL), o3 = new Float64Array(NL), aer = new Float64Array(NL);
+      for (let l = 0; l < NL; l++) { pl[l] = sig[l] * PS; o3[l] = p.o3Scale * Rad.o3Layer(l * PS / NL, (l + 1) * PS / NL); }
+      aerSpec = Rad.AEROSOLS[p.aerType];
+      if (aerSpec && aerSpec.om && p.aerTau > 0) {
+        let s = 0; for (let l = 0; l < NL; l++) { aer[l] = Math.max(0, Math.min((l + 1) / NL, aerSpec.bot) - Math.max(l / NL, aerSpec.top)); s += aer[l]; }
+        for (let l = 0; l < NL; l++) aer[l] *= p.aerTau / (s || 1);
+      } else aerSpec = null;
+      radIn = { p: pl, dp: dpl, T: new Float64Array(NL), q: new Float64Array(NL), o3, Ts: 288, Tair: 288, mu: 0.5, S: 0, albVis: 0.06, albNir: 0.06,
+        co2: 0, ch4: 0, g: G, cf: new Float64Array(NL), lwp: new Float64Array(NL), iwp: new Float64Array(NL), sfrac: Rad.starBands(RadCoef, p.starTeff),
+        aer: aerSpec ? { tau: aer, om: aerSpec.om, g: aerSpec.g, ang: aerSpec.ang } : null };
+    }
+    const SIGMA = 5.670374e-8;
+    function radStep() {
+      const c = radIn, ICEA = BIOMES[1], near = (1 - sig[NB]) / 0.25, hk = G / (CP * PS / NL);
+      const wRel = Math.min(1, p.radHours / 6), wSc = PS / NL / p.cldOmega;
+      c.co2 = Math.max(p.co2, 1e-6) * 280e-6; c.ch4 = Math.max(p.ch4ppm, 1e-4) * 1e-6;
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i, S = sol2[k], ts = Ts[k] + 273.15, land = geo[k] === LAND;
+        const conv = p.cldConv * Math.min(1, precip[k] * 86400 / 10);
+        for (let l = 0; l < NL; l++) wBar[l][k] += wRel * (W[l][k] - wBar[l][k]);
+        let tot = 1;
+        for (let l = 0; l < NL; l++) {
+          const T = th[l][k] * PI[l], qs = qsat(T, sig[l] * PS), rh = qL[l][k] / qs;
+          c.T[l] = T; c.q[l] = Math.max(qL[l][k], 1e-7) * p.h2oScale;
+          let cf = 0;
+          if (sig[l] > 0.12) {
+            const x = Math.min(1, Math.max(0, (rh - p.cldRH) / (1 - p.cldRH))), up = Math.min(1, Math.max(0, 0.5 * (wBar[l][k] + wBar[l ? l - 1 : 0][k]) * wSc)), c0 = sig[l] > 0.75 ? p.cldLow : p.cldBack;
+            cf = x * (c0 + (p.cldMax - c0) * up); if (sig[l] > 0.3 && sig[l] < 0.92) cf = Math.max(cf, conv); }
+          let thin = 1; // layers overlap randomly, so thinner layers each hold less cover: total cover and water then do not depend on NL
+          if (cf > 0 && NL !== 8) { const c8 = cf; cf = 1 - Math.pow(1 - c8, 8 / NL); thin = c8 / Math.max(cf, 1e-6); }
+          const w = cf > 0 ? Math.min(p.cldCap, thin * p.cldWater * qs * PS / NL / G * 1000) : 0, fi = Math.min(1, Math.max(0, (263 - T) / 25));
+          c.cf[l] = cf; c.lwp[l] = w * (1 - fi); c.iwp[l] = w * fi * 0.5; tot *= 1 - cf;
+        }
+        cldTot[k] = 1 - tot;
+        c.Ts = ts; c.Tair = TaC[k] + 273.15; c.S = S;
+        c.mu = diurnal ? Math.max(S / Math.max(solS, 1), 0.02) : muBar[j];
+        let av = p.oceanAlb, an = p.oceanAlb;
+        if (land) {
+          const b = BIOMES[p.vegFeedback && biome[k] > 1 ? biome[k] : 5], fs = Math.min(1, Math.max(0, -Ts[k] / 10));
+          av = b.vis + (ICEA.vis - b.vis) * fs; an = b.nir + (ICEA.nir - b.nir) * fs;
+        } else if (E[k] < 0) { const f = Math.min(1, -E[k] / LF / p.iceRamp); av += (ICEA.vis - av) * f; an += (ICEA.nir - an) * f; }
+        else if (S > 0) { av = an = Math.min(0.4, p.oceanAlb * 0.5 + 0.02 / (c.mu + 0.1)); }
+        c.albVis = av; c.albNir = an;
+        const o = radCol.column(c);
+        for (let l = 0; l < NL; l++) radH[l][k] = o.heat[l] * hk;
+        radSw[k] = S > 0 ? o.swSfc / S : 0;
+        const kl = 4 * SIGMA * ts * ts * ts;
+        radKl[k] = kl; radTs[k] = Ts[k]; radL0[k] = SIGMA * ts * ts * ts * ts - o.lwDnSfc - kl * Ts[k];
+        olrF[k] = o.olr; asrF[k] = S - o.swUpTop;
+      }
+    }
     function physics() {
+      if (BAND && nstep % radEvery === 0) radStep();
       const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)), olrCold = (p.A - 80 * p.B) * Math.max(0.2, Abase / p.A);
       const U1 = u[NB], V1 = v[NB], U0 = u[0], V0 = v[0], wm = p.windMax, T0 = th[0], T1 = th[NB], D0 = D[0];
       const near = (1 - sig[NB]) / 0.25, qSR = 1 - (1 - p.qSurfRatio) * near, wF = 1 - (1 - p.windFrac) * near; // bottom level -> near-surface ratios
@@ -459,9 +540,9 @@
           const ch = RHO_A * p.Cd * ws, land = geo[k] === LAND, sf = 1 - p.swAtm;
           // outgoing longwave: linear fit near Earth temperatures, T^4 floor so that very cold air still radiates
           const olr = Math.max(Aeff + p.Blocal * ta, olrCold * Math.pow(Math.max(ta + 273.15, 1) / 193.15, 4));
-          const lw0 = p.lw0 * Math.min(1, olr / 100), gf = p.geoFlux;
-          let ts, alb, ev = 0, fl, iceF = 0;
-          const lwc = p.lwK + ch * CP;
+          const kl = BAND ? radKl[k] : p.lwK, lw0 = BAND ? radL0[k] + kl * ta : p.lw0 * Math.min(1, olr / 100), gf = p.geoFlux;
+          let ts, alb, ev = 0, fl, iceF = 0, swS = BAND ? radSw[k] * S : 0; // swS: sunlight absorbed by the surface (banded scheme)
+          const lwc = kl + ch * CP;
           if (land) {
             ts = Tl[k];
             const fs = Math.min(1, Math.max(0, -ts / 10)), a0 = Math.min(albO[j] + albL[k], p.albIce);
@@ -469,27 +550,29 @@
             const beta = Math.min(1, Wsoil[k] / (0.75 * p.soilMax)) * (1 - fs);
             { const qs0 = qsat(ts + 273.15, PS); ev = ch * beta * Math.max(0, qs0 - Math.max(qq / qSR, 0.5 * p.blRH * qs0)); }
             fl = lw0 + lwc * (ts - ta);
-            Tl[k] = ts + dt / p.Cl * (sf * S * (1 - alb) - fl - LV * ev + gf);
+            if (!BAND) swS = sf * S * (1 - alb);
+            Tl[k] = ts + dt / p.Cl * (swS - fl - LV * ev + gf);
           } else if (E[k] >= 0) {
             ts = p.Tf + E[k] / Co; alb = albO[j];
             { const qs0 = qsat(ts + 273.15, PS); ev = ch * Math.max(0, qs0 - Math.max(qq / qSR, p.blRH * qs0)); }
             fl = lw0 + lwc * (ts - ta);
-            E[k] += dt * (sf * S * (1 - alb) - fl - LV * ev + gf);
+            if (!BAND) swS = sf * S * (1 - alb);
+            E[k] += dt * (swS - fl - LV * ev + gf);
           } else {
             const h = -E[k] / LF, f = Math.min(1, h / p.iceRamp);
             iceF = f;
             alb = albO[j] + (Math.max(p.albIce, albO[j]) - albO[j]) * f;
             const kap = p.kIce / Math.max(h, 0.05);
-            ts = (sf * S * (1 - alb) - lw0 + lwc * ta + kap * p.Tf) / (lwc + kap);
+            if (!BAND) swS = sf * S * (1 - alb);
+            ts = (swS - lw0 + lwc * ta + kap * p.Tf) / (lwc + kap);
             if (ts > 0) ts = 0;
             fl = lw0 + lwc * (ts - ta);
-            E[k] += dt * (sf * S * (1 - alb) - fl + gf);
+            E[k] += dt * (swS - fl + gf);
           }
           Ts[k] = ts; TaC[k] = ta;
-          netSfc[k] = sf * S * (1 - alb) - fl - LV * ev;
-          asrF[k] = S * (1 - alb);
+          netSfc[k] = swS - fl - LV * ev;
+          if (!BAND) { asrF[k] = S * (1 - alb); olrF[k] = olr; }
           // atmosphere: surface fluxes and longwave cooling
-          olrF[k] = olr;
           const rad = 0.5 * (olr - p.swAtm * S * (1 - alb));
           let qs;
           if (CLASSIC) {
@@ -526,11 +609,16 @@
             for (let l = 0; l < NL; l++) { cT[l] = th[l][k] * PI[l]; cQ[l] = qL[l][k]; }
             // radiation: the column total is the fitted OLR minus absorbed sunlight; cooling is weighted toward the lower levels,
             // and levels colder than the radiative skin temperature are warmed at the expense of the rest of the column
+            if (BAND) { // layer heating from the banded scheme (it already holds the surface's longwave); the surface adds sensible heat
+              for (let l = 0; l < NL; l++) cT[l] += radH[l][k] * dt;
+              cT[NB] += hc * (ch * CP * (ts - ta) + kl * (ts - radTs[k]));
+            } else {
             const R = 2 * rad, tst = p.tStrat * Math.sqrt(Math.sqrt(Math.max(olr, 0) / 240));
             let H = 0;
             for (let l = 0; l < NL; l++) if (cT[l] < tst) { const h = (tst - cT[l]) * rst; cT[l] += h; H += h; }
             for (let l = 0; l < NL; l++) cT[l] -= (hc * R + H) * (ra + rb * sig[l]) / NL;
             cT[NB] += hc * fl;
+            }
             cQ[NB] += ev * dt / MASS;
             if (zs > 0) {
               const w = uc * dzdx[k] + vc * dzdy[k];
@@ -581,7 +669,7 @@
           if (land) Wsoil[k] = Math.min(p.soilMax, Math.max(0, Wsoil[k] + dt * (P - ev)));
           precip[k] += pe * (P - precip[k]); evap[k] += pe * (ev - evap[k]);
           const rh = Math.min(1, qq / qs);
-          cloud[k] += 0.02 * (Math.min(1, Math.max(0, (rh - 0.6) / 0.4) * 0.6 + Math.min(1, P * 86400 / 12) * 0.7) - cloud[k]);
+          if (BAND) cloud[k] = cldTot[k]; else cloud[k] += 0.02 * (Math.min(1, Math.max(0, (rh - 0.6) / 0.4) * 0.6 + Math.min(1, P * 86400 / 12) * 0.7) - cloud[k]);
           const st = RHO_A * p.Cd * ws * (1 - iceF);
           taux[k] = st * uc; tauy[k] = st * vc;
           if (j < nlat / 2) ss += ta * cosc[j]; else sn += ta * cosc[j];

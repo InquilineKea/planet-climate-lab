@@ -56,6 +56,17 @@
     <p class="hint">Changing the planet restarts the model.</p>
     <h2>Forcing</h2>
     <label>CO₂ (× reference) <output id="co2O"></output><input type="range" id="co2" min="-3" max="12" step="0.25" value="0"></label>
+    <label title="Simple: fitted formulas for outgoing heat and absorbed sunlight (fast, runs on GPU). Banded: sunlight in 6 colour bands and heat radiation in 11 bands pass through every layer, absorbed by water vapour, CO₂, ozone and methane and scattered by air, clouds and aerosols. Banded needs 4 or more levels and runs on the CPU. Changing it restarts the run">Radiation
+      <select id="rad"><option value="simple" selected>Simple (fitted formulas)</option><option value="banded">Banded (gases, clouds, aerosols)</option></select></label>
+    <div id="radBox">
+    <p class="hint" id="radNote"></p>
+    <label title="CO₂ is the slider above: 1× is 280 ppm. The bands were fitted between 35 ppm and 1.8%; beyond that the scheme extrapolates">Methane (ppm) <output id="ch4O"></output><input type="range" id="ch4" min="-3.3" max="5" step="0.1" value="-0.3"></label>
+    <label title="Scales the ozone layer. 0 removes it: more ultraviolet reaches the ground and the upper air cools">Ozone (× Earth's) <output id="o3O"></output><input type="range" id="o3" min="0" max="3" step="0.05" value="1"></label>
+    <label title="Scales the water vapour the radiation sees, without changing rain or evaporation. A way to switch the water-vapour greenhouse up or down">Water vapour seen by radiation (×) <output id="h2oO"></output><input type="range" id="h2o" min="-4" max="2" step="0.25" value="0"></label>
+    <label title="A layer of small particles. Bright ones (sulfate) cool the surface by reflecting sunlight; dark ones (soot) warm the air they sit in and shade the ground. Hazes scatter blue light most, so their effect depends on the star">Aerosol
+      <select id="aer"><option value="none" selected>None</option><option value="sulfate">Sulfate haze (low, bright)</option><option value="dust">Mineral dust</option><option value="soot">Soot / smoke (absorbing)</option><option value="volcanic">Volcanic sulfate (stratosphere)</option><option value="tholin">Organic haze (high, Titan-like)</option></select></label>
+    <label>Aerosol optical depth (green light) <output id="aerTauO"></output><input type="range" id="aerTau" min="0" max="2" step="0.01" value="0.1"></label>
+    </div>
     <label title="The star's colour. Redder stars put more of their light in the near-infrared, where ice and snow are darker, air scatters less and water vapour absorbs more. The amount of light is set separately by Stellar flux. Changing it restarts the run">Star type
       <select id="star"><option value="6890">F2 · 6890 K (bluer, hotter)</option><option value="6540">F5 · 6540 K</option><option value="5860">G1 · 5860 K</option><option value="5772" selected>G2 · 5772 K (the Sun)</option><option value="5480">G8 · 5480 K</option><option value="5170">K1 · 5170 K</option><option value="4830">K3 · 4830 K</option><option value="4440">K5 · 4440 K</option><option value="3850">M0 · 3850 K</option><option value="3560">M2 · 3560 K (red dwarf)</option><option value="3060">M5 · 3060 K</option></select></label>
     <p class="hint" id="starNote"></p>

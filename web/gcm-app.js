@@ -332,9 +332,16 @@
     rotEnd: (v) => dur(Math.pow(2, +v) * 0.99727), rotYr: (v) => v + ' yr', oblAmp: (v) => +v ? '±' + (+v).toFixed(1) + '°' : 'off', oblPer: (v) => v + ' yr',
     solar: (v) => (+v).toFixed(1) + '%', obl: (v) => (+v).toFixed(1) + '°', oht: (v) => (+v).toFixed(2) + '×', brushSize: (v) => v
   };
+  const banded = () => $('rad').value === 'banded' && NLEV >= 4;
+  Object.assign(fmt, { ch4: (v) => { const x = Math.pow(2, +v); return x < 10 ? x.toFixed(2) : x.toFixed(0); }, o3: (v) => (+v).toFixed(2) + '×', h2o: (v) => Math.pow(2, +v).toFixed(2).replace(/\.?0+$/, '') + '×', aerTau: (v) => (+v).toFixed(2) });
+  function radNote() {
+    $('radBox').style.display = $('rad').value === 'banded' ? '' : 'none';
+    $('radNote').textContent = NLEV < 4 ? 'Banded radiation needs 4 or more levels (Levels, top bar); this run uses the simple scheme.' : 'Runs on the CPU, about half the speed of the simple scheme there. CO₂ 1× = 280 ppm.';
+  }
   const rotDays = () => Math.pow(2, +$('rot').value) * 0.99727, yearDays = () => Math.pow(2, +$('year').value);
   function params() {
-    return Object.assign(ClimateModel.starParams(+$('star').value), { vegFeedback: $('veg').checked ? 1 : 0 }, baseParams());
+    return Object.assign(ClimateModel.starParams(+$('star').value), { vegFeedback: $('veg').checked ? 1 : 0 }, baseParams(),
+      { radScheme: banded() ? 'banded' : 'simple', ch4ppm: Math.pow(2, +$('ch4').value), o3Scale: +$('o3').value, h2oScale: Math.pow(2, +$('h2o').value), aerType: $('aer').value, aerTau: +$('aerTau').value });
   }
   function baseParams() {
     return { nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, init: $('init').value,
@@ -350,13 +357,14 @@
   $('season').onchange = () => { if (worker) worker.postMessage({ cmd: 'params', params: { fixSeason: params().fixSeason } }); };
   $('seasVar').onchange = () => drawSeasons();
   $('secVar').onchange = () => drawSection();
-  const LIVE = { co2: 1, solar: 1, obl: 1, oht: 1 }, PLANET = { rotEnd: 1, rotYr: 1, oblAmp: 1, oblPer: 1, radius: 1, gravity: 1, rot: 1, year: 1, ecc: 1, psurf: 1, geo: 1, peri: 1 };
+  const LIVE = { co2: 1, solar: 1, obl: 1, oht: 1 }, PLANET = { ch4: 1, o3: 1, h2o: 1, aerTau: 1, rotEnd: 1, rotYr: 1, oblAmp: 1, oblPer: 1, radius: 1, gravity: 1, rot: 1, year: 1, ecc: 1, psurf: 1, geo: 1, peri: 1 };
   function starNote() {
     const p = ClimateModel.starParams(+$('star').value);
     $('starNote').textContent = `${Math.round(100 * p.starFvis)}% of its light is visible (Sun: ${Math.round(100 * ClimateModel.visibleFraction(ClimateModel.SUN_TEFF))}%). Ice and snow reflect ${Math.round(100 * p.albIce)}% of it.`;
   }
   let restartTimer = 0;
   const restartSoon = () => { clearTimeout(restartTimer); restartTimer = setTimeout(start, 500); };
+  $('rad').onchange = () => { radNote(); restartSoon(); }; $('aer').onchange = restartSoon; radNote();
   $('star').onchange = () => { starNote(); restartSoon(); }; $('veg').onchange = restartSoon; starNote();
   function setPlanet(pl) {
     const P = Object.assign({}, TR.EARTH, pl);
@@ -432,7 +440,7 @@
       }
     };
     worker.postMessage({ cmd: 'init', params: Object.assign(params(), QS.get('topo') === '0' ? { topoDyn: 0 } : {}), // ?topo=0: terrain only changes drag, rain and temperature
-      geo, elev, spinYears: 30, paused, gpu: USE_GPU });
+      geo, elev, spinYears: 30, paused, gpu: USE_GPU && !banded() });
     worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[speed]));
   }
   const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];
