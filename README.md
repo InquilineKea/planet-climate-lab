@@ -1,2 +1,116 @@
-# planet-climate-lab
-Browser-based climate dynamics simulator: multi-level primitive-equation atmosphere, oceans, ice — Earth continental configurations (Enderton &amp; Marshall 2009) and exoplanets
+# Planet Climate Lab
+
+A browser-based climate dynamics simulator: a multi-level primitive-equation atmosphere
+with moisture, convection and precipitation, coupled to sea ice, soil moisture and a
+wind-driven ocean, rendered on a rotatable WebGL globe. Runs entirely client-side in
+JavaScript (the model itself lives in a Web Worker).
+
+It is a teaching and exploration tool, **not** a validated research GCM: physics is heavily
+simplified, resolution is coarse, and runs are short.
+
+## Features
+
+- **Fluid dynamics**: primitive-equation-style dynamical core on the sphere, selectable
+  2–20 vertical sigma levels, horizontal grids from 5° (36×72) up to the CAM4 grid
+  (96×144), polar filtering, latitude–height cross-sections of wind, temperature,
+  humidity and overturning.
+- **Earth continental configurations**: the four Enderton & Marshall (2009) idealized
+  geometries (Aqua, Ridge, EqPas, Drake) with the paper's reference values overlaid on
+  the diagnostics, plus modern Earth with real ETOPO topography and paleo continental
+  masks back to 750 Ma, all rasterised at 0.5 degrees and aggregated natively onto each
+  model grid (reconstructed with the Merdith et al. 2021 plate model via GPLately).
+- **Mountains in the dynamics**: terrain walls off the lowest part of the air column (the faces
+  between grid cells narrow by the share of air mass the terrain displaces), so wind has to rise
+  over or turn around mountains. This produces forced ascent on windward slopes and standing
+  Rossby wave trains downstream. Two "Mountain-wave lab" worlds (a single mountain, a north-south
+  wall) and the layers `Z500 eddy`, `Z500 eddy, 10-day mean` and `OMEGA500` show them. These are
+  planetary-scale waves; lee waves behind individual ridges need a grid of a few kilometres.
+- **Biomes and albedo**: each land cell is classed from its running climate (ice, tundra, boreal
+  forest, temperate forest, grassland, desert, savanna, rainforest; a Köppen-like rule on the
+  warmest and coldest months and precipitation). Each biome has a visible and a near-infrared
+  albedo, which feeds back on the climate (switchable). Layers `BIOME` and `ALBEDO`.
+- **Star type**: F2 to M5. The star's temperature sets how much of its light is visible versus
+  near-infrared (blackbody, two bands), which changes the albedo of ice, snow, cloud and
+  vegetation and the share of sunlight absorbed in the air. Brightness is set separately.
+- **Banded radiation with adjustable composition** (experimental, CPU only, 4 or more levels):
+  choose Radiation = Banded to replace the fitted formulas with a two-stream calculation through
+  every layer, in 6 shortwave and 11 longwave bands. H2O, CO2, CH4 and O3 absorb; air
+  (Rayleigh), clouds and an aerosol layer scatter; the star's blackbody sets the light in each
+  shortwave band. Sliders set CO2, methane, ozone and the water vapour the radiation sees, and
+  an aerosol layer (sulfate, dust, soot, volcanic, organic haze) with its optical depth. The band
+  coefficients are fitted to clear-sky RRTMG fluxes (`tools/rad/`, needs `climlab`); on independent
+  columns the fit is within about 1 to 3 W/m2 clear-sky and 6 to 17 W/m2 in shortwave under
+  cloud. It is not RRTMG or a Fu-Liou scheme: clouds are diagnosed from humidity and ascent,
+  aerosols act on sunlight only, and gas amounts far outside the fitted range (CO2 35 ppm to
+  1.8%) are extrapolated. `node tools/rad/check.js tools/rad/ref_check.json` compares against the reference columns,
+  `node tools/rad/forcing.js` prints single-column forcings, `node tools/radrun.js aqua 90`
+  runs the model with it.
+- **Changing spin and tilt**: the rotation period can drift from one value to another over a set
+  number of planet years (Coriolis force and day length follow, on CPU and GPU), and the obliquity
+  can swing around its set value on a chosen period, Milankovitch-style. An inset beside the globe
+  shows the axis and spin. `node tools/spin.js` checks both.
+- **Waves**: a Wave brush drops a warm anomaly anywhere on the planet, and a Hovmöller
+  (longitude-time) chart of surface pressure, precipitation or zonal wind at a chosen
+  latitude band shows the response radiating away: equatorial Kelvin waves slant
+  eastward, Rossby waves slant westward.
+- **Exoplanets**: adjustable radius, gravity, rotation, tidal locking, orbital year and
+  eccentricity, obliquity, stellar flux, surface pressure, CO₂ and geothermal heat;
+  generated terrain with elevation. Presets include tidally locked ocean/continent
+  worlds, desert, fast/slow rotators, high-obliquity and eccentric-orbit planets,
+  Snowball Earth, a starless Steppenwolf planet, and super-Earths modelled on
+  Kepler-452b, LHS 1140 b, Kepler-62f, Kepler-442b and Gliese 667 Cc.
+- **SimEarth-style interaction**: paint continents/ocean/ridges/mountains while the
+  model runs continuously; live sliders for forcing; seasonal cycles with latitude ×
+  time-of-year charts and held-equinox/solstice modes.
+- **Diagnostics and export**: zonal-mean charts, heat transport compared with
+  Enderton & Marshall's values, CSV/JSON/PNG export.
+- An older energy-balance model version is at `ebm.html`.
+
+## Running
+
+Serve the `web/` directory with any static file server, e.g.:
+
+    cd web && python3 -m http.server 8765
+
+then open http://localhost:8765/ . No build step and no dependencies.
+
+## Repository layout
+
+- `web/` — the simulator (HTML/JS/CSS, no framework)
+- `tools/` — Node.js test/benchmark scripts (`node tools/res.js aqua 36 60 nlev=8`,
+  `node tools/world.js superearth 120`, `node tools/wavetest.js` for the equatorial
+  warm-pulse experiment, `node tools/modern.js` for modern-Earth topography runs,
+  `node tools/gcmrun.js ...`)
+- `tools/make_earthdata.py` — regenerates `web/earthdata.js` (0.5-degree land masks and
+  1-degree ETOPO elevation) from the GMT `earth_relief_05m.grd` grid and the plate model
+- `refs/` — validation notes and the scripts used to build the paleo masks
+  (`make_masks.py`, which needs `gplately`). The Enderton & Marshall paper itself is
+  not included for copyright reasons: D. Enderton & J. Marshall (2009),
+  *Explorations of Atmosphere–Ocean–Ice Climates on an Aquaplanet and Their
+  Meridional Energy Transports*, J. Atmos. Sci. 66, 1593–1611,
+  doi:10.1175/2008JAS2680.1
+
+## References
+
+- Enderton, D., and J. Marshall, 2009: Explorations of Atmosphere–Ocean–Ice Climates
+  on an Aquaplanet and Their Meridional Energy Transports. *J. Atmos. Sci.*, **66**,
+  1593–1611, https://doi.org/10.1175/2008JAS2680.1
+- Merdith, A. S., et al., 2021: Extending full-plate tectonic models into deep time:
+  Linking the Neoproterozoic and the Phanerozoic. *Earth-Science Reviews*, **214**,
+  103477.
+
+Built by Devin (Cognition AI).
+
+## WebGPU
+
+Where the browser has WebGPU (Chrome, Edge), the simulator runs on the GPU by default; the
+**Compute** selector in the top bar switches back to the 64-bit CPU core. `web/gpu-dyn.js` holds
+WGSL compute-shader ports of the dynamical core (tendencies, polar filter, Adams-Bashforth step),
+the column physics (radiation, surface fluxes, rain, convection, land, sea-ice surface budget) and
+the surface drag, all in 32-bit floats. The ocean, the orbit and the diagnostics stay in `gcm.js`:
+the GPU runs 16 to 48 steps, hands the state back, and the CPU does its part once per chunk.
+
+Measured on an NVIDIA T4 at 8 levels, full model: 5 degrees 12 model days/s (CPU 0.5),
+1.9x2.5 degrees 3.6 days/s, 1 degree (180x360, GPU only) 0.29 days/s. After 30 model days from
+the same start the GPU and CPU aquaplanets agree to 0.05 C in global mean temperature.
+`web/gpu-bench.html` compares the dry dynamical core on the two back-ends step for step.

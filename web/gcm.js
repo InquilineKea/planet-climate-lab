@@ -1,0 +1,1047 @@
+/* Multi-level (2 to 16 equal-mass levels) primitive-equation atmosphere on the sphere (lat-lon C-grid), with moisture,
+   convection and precipitation, coupled to a mixed-layer ocean with wind-driven currents,
+   thermodynamic sea ice and a land surface with a soil-moisture bucket.
+   Radiation, albedo and the parameterised ocean overturning transport are shared with the
+   energy balance model in model.js (fitted to Enderton & Marshall 2009). */
+(function (root) {
+  'use strict';
+  const NODE = typeof module !== 'undefined' && module.exports;
+  const EBM = NODE ? require('./model.js') : root.ClimateModel;
+  const Rad = NODE ? require('./rad.js') : root.Rad, RadCoef = NODE ? require('./rad-coef.js') : root.RadCoef;
+  const DEG = Math.PI / 180, RE_EARTH = 6.371e6, CP = 1004, RD = 287, RV = 461.5, LV = 2.5e6;
+  const KAP = RD / CP;
+  const PIC0 = Math.pow(0.25, KAP), PIC1 = Math.pow(0.75, KAP); // Exner function at 250 and 750 hPa (reference for the minimum stratification)
+  const LF = 3.0e8, CW = 4.1e6, RHO_W = 1025;
+  const OCEAN = 0, LAND = 1;
+
+  const GDEFAULTS = {
+    dtAtm: 720,          // s
+    cExt: 100,           // m s-1, speed of the external gravity mode (reduced from ~290 for a longer time step)
+    nu: 2.5e5,           // m2 s-1 horizontal diffusion
+    filterLat: 45,       // polar Fourier filter poleward of this latitude
+    tauDragOcean: 1.2, tauDragLand: 0.6, // days, lower-level Rayleigh drag
+    dthMin: 26,          // K, minimum theta(250) - theta(750): unresolved dry stabilisation
+    tauConv: 4,          // hours
+    ascentEff: 0.7,      // fraction of ascending vapour that condenses aloft
+    Cd: 1.3e-3, gust: 3, windFrac: 0.8,
+    blRH: 0.82,          // near-surface air is at least this humid relative to the sea surface
+    qSurfRatio: 0.5,     // layer-mean q / near-surface q
+    radLow: 0.65,        // share of the net radiative cooling taken by the lower level
+    swAtm: 0.3,          // fraction of absorbed sunlight absorbed in the atmosphere
+    lw0: 60, lwK: 4,     // net surface longwave, W m-2 and W m-2 K-1
+    sfcLapse: 0.6,       // Ta = T(750) + sfcLapse * dry-adiabatic difference
+    soilMax: 150,        // kg m-2
+    // ocean currents: linear reduced-gravity layer
+    ocH: 200, ocG: 0.1, ocFric: 1 / (1.5 * 86400), ocAdv: 1,
+    oht: 1, yearDays: 365,
+    // planet
+    radius: RE_EARTH, gravity: 9.81, rotDays: 0.99727, locked: false, // sidereal rotation period in Earth days (negative = retrograde)
+    ecc: 0, peri: 283,   // orbital eccentricity; longitude of periapsis from the northern spring equinox, degrees
+    psurf: 1e5,          // Pa
+    lapse: 6.5e-3,       // K m-1 at Earth gravity, cooling of surface air with terrain height
+    windMax: 110,
+    fixSeason: null,     // hold the orbit at this fraction of the year (0 = northern spring equinox); null = seasons run
+    geoFlux: 0,          // internal (geothermal) heat flux through the surface, W m-2
+    startTa: null, startIce: 0, // optional uniform cold start: air temperature (degC) and sea-ice thickness (m)
+    oroScale: 2500,      // m, moisture scale height for upslope rain
+    // multi-level column physics (nlev > 2)
+    // terrain in the dynamics: mountains wall off the lowest part of the air column, so the wind has to go over or
+    // around them
+    topoDyn: 1,          // 0 switches the effect off (terrain then only changes drag, rain and surface temperature)
+    topoTemp: 255,       // K, temperature for the scale height that converts terrain height to blocked air mass
+    hMin: 0.15,          // narrowest a face can get inside a mountain, as a fraction of its full area
+    // vegetation zones (biomes) diagnosed from the running climate of each land cell; their albedo feeds back
+    vegFeedback: 1,      // 0: every land cell keeps the same albedo offset (albLand)
+    bioK: 0.45,          // change of planetary albedo per unit change of surface albedo (two passes through cloud and air)
+    bioRef: 0.19,        // surface albedo that albLand stands for
+    starFvis: EBM.visibleFraction(EBM.SUN_TEFF), // share of the star's light in the visible (set with the star type)
+    oblAmp: 0, oblPeriodYr: 20, // obliquity cycle: swing in degrees and period in planet years
+    rotEnd: null, rotRampYr: 10, // rotation drift: final sidereal period in days (null = constant) and the years it takes
+    nlev: 2,             // number of equal-mass levels (even)
+    // banded two-stream radiation (rad.js), multi-level runs only. co2 above stays a multiple of 280 ppm
+    radScheme: 'simple', // 'banded': gas-by-gas bands with clouds and aerosols instead of the fitted formulas
+    radHours: 3,         // model hours between radiation calls
+    ch4ppm: 0.8, o3Scale: 1, h2oScale: 1, // methane (ppm), ozone and water vapour as seen by the radiation (multiples of the model's own)
+    starTeff: 5772,      // K, sets the share of the star's light in each shortwave band
+    aerType: 'none', aerTau: 0, // aerosol layer: kind (Rad.AEROSOLS) and optical depth at 550 nm
+    // clouds for the banded scheme are diagnosed per layer: humid air (above cldRH) is cloudy where it is rising, plus a
+    // background amount (more of it near the surface) and convective cloud where it rains
+    cldRH: 0.7,          // relative humidity at which layer cloud starts to form
+    cldMax: 0.85,        // largest layer cloud fraction, reached where the air rises faster than cldOmega
+    cldOmega: 0.1,       // Pa s-1
+    cldLow: 0.4, cldBack: 0.05, // background cloud fraction of saturated air below sigma 0.75, and above
+    cldWater: 0.14,      // in-cloud condensate as a fraction of the layer's saturation vapour path
+    cldCap: 90,          // g m-2, largest in-cloud condensate path per layer
+    cldConv: 0.25,       // extra cloud fraction in the lower and middle troposphere at 10 mm/day of rain
+    oceanAlb: 0.06,
+    tauStrat: 10,        // days, relaxation of cold upper levels toward a radiative skin temperature
+    tStrat: 210,         // K, skin temperature at an outgoing longwave of 240 W m-2
+    tauMix: 1,           // days, boundary-layer moisture mixing time over mixDepth
+    mixDepth: 0.15,      // in sigma
+    dragTop: 0.6,        // sigma above which there is no surface drag
+    dragFac: 0.6,        // bottom-level drag time as a fraction of tauDrag*
+    tauSponge: 10,       // days, Rayleigh damping of the top level
+    dtLevFac: 0.6,       // time-step factor: the deep internal modes of the multi-level core are faster
+    invMax: 2, tauInv: 2 // inversions stronger than invMax x the minimum stratification are mixed away over tauInv days (sigma > 0.4)
+  };
+
+  // vegetation zones: surface albedo in the visible and in the near-infrared (leaves are dark in the first, bright in the second)
+  const BIOMES = [
+    { name: 'Ocean', vis: 0.06, nir: 0.06 }, { name: 'Ice and snow', vis: 0.85, nir: 0.35 }, { name: 'Tundra', vis: 0.10, nir: 0.26 },
+    { name: 'Boreal forest', vis: 0.04, nir: 0.19 }, { name: 'Temperate forest', vis: 0.05, nir: 0.23 }, { name: 'Grassland', vis: 0.10, nir: 0.30 },
+    { name: 'Desert', vis: 0.27, nir: 0.43 }, { name: 'Savanna', vis: 0.08, nir: 0.28 }, { name: 'Rainforest', vis: 0.04, nir: 0.21 }
+  ];
+  function qsat(T, p) {
+    const es = 610.78 * Math.exp(17.27 * (T - 273.15) / (T - 35.85));
+    return Math.min(0.3, 0.622 * es / Math.max(p - 0.378 * es, 1));
+  }
+
+  function createGCM(userParams, geoIn, init, elevIn) {
+    const p = Object.assign({}, EBM.DEFAULTS, GDEFAULTS, userParams || {});
+    const NL = Math.max(2, 2 * Math.round(p.nlev / 2)), NB = NL - 1, CLASSIC = NL === 2;
+    const RE = p.radius, G = p.gravity, PS = p.psurf, MASS = PS / (G * NL), RHO_A = 1.2 * PS / 1e5; // MASS: mass of one level
+    const sig = new Float64Array(NL), PI = new Float64Array(NL), PIh = new Float64Array(NL), wLo = new Float64Array(NL), wHi = new Float64Array(NL);
+    for (let l = 0; l < NL; l++) { sig[l] = (l + 0.5) / NL; PI[l] = Math.pow(sig[l], KAP); PIh[l] = Math.pow((l + 1) / NL, KAP); }
+    for (let l = 0; l < NB; l++) { wLo[l] = (PI[l + 1] - PIh[l]) / (PI[l + 1] - PI[l]); wHi[l] = (PIh[l] - PI[l]) / (PI[l + 1] - PI[l]); } // energy-consistent interface weights
+    const PI0 = PI[0], PI1 = PI[NB], PIM = Math.pow(0.5, KAP);
+    let LJ = 0, LQ = 0; for (let l = 0; l < NL; l++) { if (Math.abs(sig[l] - 0.25) < Math.abs(sig[LJ] - 0.25)) LJ = l; if (Math.abs(sig[l] - 0.75) < Math.abs(sig[LQ] - 0.75)) LQ = l; }
+    const LH = NL / 2 - 1; // interface at sigma = 0.5
+    const yearSec = p.yearDays * 86400, nOrb = 2 * Math.PI / yearSec;
+    // rotation can drift during the run: the period goes from rotDays to rotEnd (geometrically) over rotRampYr years
+    const rotVaries = !p.locked && p.rotEnd != null && p.rotEnd !== p.rotDays;
+    let OMEGA = p.locked ? nOrb : 2 * Math.PI / (p.rotDays * 86400), rotNow = p.rotDays, rotRev = 0;
+    const OMFAST = rotVaries ? Math.max(Math.abs(OMEGA), Math.abs(2 * Math.PI / (p.rotEnd * 86400))) : Math.abs(OMEGA);
+    let solarDay = Math.abs(OMEGA - nOrb) > 1e-12 ? 2 * Math.PI / Math.abs(OMEGA - nOrb) / 86400 : Infinity;
+    let diurnal = p.locked || solarDay > 2; // resolve day and night when the star moves slowly across the sky
+    const NU = p.nu * Math.pow(RE / RE_EARTH, 2) * Math.min(1, 36 / p.nlat);
+    const nlat = p.nlat, nlon = p.nlon, n = nlat * nlon, nv = (nlat + 1) * nlon;
+    const dphi = Math.PI / nlat, dlam = 2 * Math.PI / nlon;
+    const dt = 86400 / Math.ceil(86400 / Math.min(p.dtAtm * (CLASSIC ? 1 : p.dtLevFac) * Math.min(1, 36 / nlat) * Math.min(1, RE / RE_EARTH) * Math.min(1, Math.sqrt(PS / 1e5)), 0.25 / (2 * OMFAST)));
+    const lat = new Float64Array(nlat), cosc = new Float64Array(nlat), sinc = new Float64Array(nlat);
+    const late = new Float64Array(nlat + 1), cose = new Float64Array(nlat + 1), fe = new Float64Array(nlat + 1), fc = new Float64Array(nlat);
+    for (let j = 0; j < nlat; j++) { lat[j] = -Math.PI / 2 + (j + 0.5) * dphi; cosc[j] = Math.cos(lat[j]); sinc[j] = Math.sin(lat[j]); fc[j] = 2 * OMEGA * sinc[j]; }
+    for (let j = 0; j <= nlat; j++) { late[j] = -Math.PI / 2 + j * dphi; cose[j] = Math.max(0, Math.cos(late[j])); fe[j] = 2 * OMEGA * Math.sin(late[j]); }
+    const capArea = 2 * Math.PI * RE * RE * (1 - Math.abs(sinc[0]));
+    const geo = new Uint8Array(n); if (geoIn) geo.set(geoIn);
+    const elev = new Float64Array(n), dzdx = new Float64Array(n), dzdy = new Float64Array(n);
+    const hC = Array.from({ length: NL }, () => new Float64Array(n).fill(1)), hU = Array.from({ length: NL }, () => new Float64Array(n).fill(1)), hV = Array.from({ length: NL }, () => new Float64Array(nv));
+    const openF = new Float64Array(n);
+    function setThickness() { // open fraction of the faces between cells: west faces (hU) and south faces (hV)
+      // Thin-wall form: terrain narrows the faces that air flows through but cells keep their full volume (hC = 1),
+      // which keeps the time step unchanged. Flow still has to rise over or turn around the blocked faces.
+      const Hs = RD * p.topoTemp / G;
+      for (let l = 0; l < NL; l++) {
+        const c = openF, a = hU[l], b = hV[l];
+        for (let k = 0; k < n; k++) {
+          const blocked = p.topoDyn ? 1 - Math.exp(-elev[k] / Hs) : 0; // share of the column's mass that the terrain displaces
+          c[k] = Math.max(p.hMin, 1 - Math.min(1, Math.max(0, (l + 1 - (1 - blocked) * NL))));
+        }
+        for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+          const k = j * nlon + i, im = j * nlon + (i === 0 ? nlon - 1 : i - 1);
+          a[k] = Math.min(c[k], c[im]); b[k] = j > 0 ? Math.min(c[k], c[k - nlon]) : 0;
+        }
+      }
+    }
+    function setElev(e) {
+      for (let k = 0; k < n; k++) elev[k] = e && geo[k] === 1 ? Math.max(0, e[k]) : 0;
+      setThickness();
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i, ip = j * nlon + (i + 1) % nlon, im = j * nlon + (i + nlon - 1) % nlon;
+        dzdx[k] = (elev[ip] - elev[im]) / (2 * RE * Math.max(cosc[j], 0.2) * dlam);
+        dzdy[k] = ((j < nlat - 1 ? elev[k + nlon] : elev[k]) - (j > 0 ? elev[k - nlon] : elev[k])) / (2 * RE * dphi);
+      }
+    }
+    setElev(elevIn);
+    const Co = p.mixedLayer * CW;
+
+    // ---- state ---------------------------------------------------------------------
+    const F = () => new Float64Array(n), FV = () => new Float64Array(nv);
+    const LV_ = (f) => Array.from({ length: NL }, f);
+    const u = LV_(F), v = LV_(FV), th = LV_(F), eta = F(), qL = LV_(F), q = qL[NB]; // q: bottom-level humidity (the only moist level when nlev = 2)
+    const E = F(), Tl = F(), Wsoil = F().fill(p.soilMax * 0.5), Ts = F();
+    const uo = F(), vo = FV(), ho = F();
+    let time = 0, nstep = 0, stRev = 0; // stRev: bumped whenever the state is edited from outside the time step
+
+    function initFrom(st) {
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i;
+        const s2 = sinc[j] * sinc[j];
+        const cold = p.startTa != null;
+        const ta = cold ? p.startTa : st ? st.Ta[k] : 28 - 40 * s2;
+        E[k] = cold ? -LF * Math.max(p.startIce, 0.5) : st ? st.E[k] : (ta > p.Tf ? Co * (ta - p.Tf) : -LF);
+        Tl[k] = cold ? ta : st ? st.Tl[k] : ta;
+        const th1 = (ta + 273.15) / (PI1 + p.sfcLapse * (1 - PI1));
+        th[NB][k] = th1 + 0.05 * Math.sin(7 * i * dlam + 3 * j) + 0.05 * Math.cos(4 * i * dlam - j);
+        if (CLASSIC) {
+          q[k] = 0.7 * qsat(th1 * PI1, 0.75 * PS);
+          th[0][k] = th1 + Math.max(p.dthMin + 4, 1.05 * LV * q[k] / (CP * PIM));
+        } else {
+          const q75 = 0.7 * qsat(th1 * PIC1, 0.75 * PS), dth = Math.max(p.dthMin + 4, 1.05 * LV * q75 / (CP * PIM)) / (PIC1 - PIC0);
+          const tst = p.tStrat * Math.min(1, (ta + 273.15) / 250);
+          for (let l = NB; l >= 0; l--) {
+            if (l < NB) th[l][k] = Math.max(th1 + dth * (PI1 - PI[l]), tst / PI[l], th[l + 1][k] + 1);
+            qL[l][k] = 0.7 * qsat(th[l][k] * PI[l], sig[l] * PS);
+          }
+        }
+        Ts[k] = geo[k] === LAND ? Tl[k] : (E[k] >= 0 ? p.Tf + E[k] / Co : Math.min(0, ta));
+      }
+    }
+    initFrom(init);
+    (function balance() { // start close to thermal-wind balance with no surface wind
+      const c2 = p.cExt * p.cExt; let m = 0;
+      for (let k = 0; k < n; k++) m += th[NB][k]; m /= n;
+      for (let k = 0; k < n; k++) eta[k] = -CP * (th[NB][k] - m) * (1 - PI1) / c2;
+      for (let j = 1; j < nlat - 1; j++) {
+        const f = (fc[j] * fc[j] + 9e-10) / fc[j]; // regularised: no balanced wind where rotation is too weak to hold it
+        for (let i = 0; i < nlon; i++) {
+          const k = j * nlon + i, kn = k + nlon, ks = k - nlon;
+          for (let l = NB - 1; l >= 0; l--) {
+            const g = CP * ((th[l + 1][kn] - th[l + 1][ks]) * (PI[l + 1] - PIh[l]) + (th[l][kn] - th[l][ks]) * (PIh[l] - PI[l])) / (2 * RE * dphi);
+            u[l][k] = u[l + 1][k] - g / f * Math.min(1, cosc[j] / 0.3);
+          }
+        }
+      }
+    })();
+
+    // ---- polar filter (zonal Fourier damping, mixed-radix FFT) ---------------------------
+    const cosF = Math.cos(p.filterLat * DEG);
+    function filterWeights(c) { // spectral response for each zonal wavenumber, or null where no filtering is needed
+      if (c >= cosF) return null;
+      const w = new Float64Array(nlon); w[0] = 1;
+      for (let m = 1; m < nlon; m++) { const mm = Math.min(m, nlon - m); w[m] = Math.min(1, (c / cosF) / Math.sin(mm * dlam / 2)); }
+      return w;
+    }
+    const wC = [], wE = [];
+    for (let j = 0; j < nlat; j++) wC.push(filterWeights(cosc[j]));
+    for (let j = 0; j <= nlat; j++) wE.push(j === 0 || j === nlat ? null : filterWeights(cose[j]));
+    // nlon = P * L with L a power of two: P radix-2 transforms of length L, then a direct combine
+    let L2 = 1; while (nlon % (L2 * 2) === 0) L2 *= 2;
+    const PF = nlon / L2, twC = new Float64Array(nlon), twS = new Float64Array(nlon), rev = new Int32Array(L2);
+    for (let t = 0; t < nlon; t++) { twC[t] = Math.cos(2 * Math.PI * t / nlon); twS[t] = -Math.sin(2 * Math.PI * t / nlon); }
+    for (let k = 0, lb = Math.round(Math.log2(L2)); k < L2; k++) { let r = 0; for (let b = 0; b < lb; b++) if (k & (1 << b)) r |= 1 << (lb - 1 - b); rev[k] = r; }
+    const sr = new Float64Array(nlon), si = new Float64Array(nlon);
+    function fft(re, im) { // forward DFT of length nlon, in place
+      for (let r = 0; r < PF; r++) {
+        const o = r * L2;
+        for (let k = 0; k < L2; k++) { const src = rev[k] * PF + r; sr[o + k] = re[src]; si[o + k] = im[src]; }
+        for (let len = 2; len <= L2; len <<= 1) {
+          const half = len >> 1, st = nlon / len;
+          for (let b = o; b < o + L2; b += len) for (let k = 0; k < half; k++) {
+            const c = twC[k * st], sn = twS[k * st], x = b + k, y = x + half;
+            const tr = sr[y] * c - si[y] * sn, ti = sr[y] * sn + si[y] * c;
+            sr[y] = sr[x] - tr; si[y] = si[x] - ti; sr[x] += tr; si[x] += ti;
+          }
+        }
+      }
+      if (PF === 1) { for (let k = 0; k < nlon; k++) { re[k] = sr[k]; im[k] = si[k]; } return; }
+      for (let k = 0; k < nlon; k++) {
+        const ks = k & (L2 - 1); let ar = sr[ks], ai = si[ks], t = 0;
+        for (let r = 1; r < PF; r++) {
+          t += k; if (t >= nlon) t -= nlon;
+          const c = twC[t], sn = twS[t], xr = sr[r * L2 + ks], xi = si[r * L2 + ks];
+          ar += xr * c - xi * sn; ai += xr * sn + xi * c;
+        }
+        re[k] = ar; im[k] = ai;
+      }
+    }
+    const fRe = new Float64Array(nlon), fIm = new Float64Array(nlon);
+    function filt(a, W, rows) { // rows j and rows-1-j share a response, so they go through one complex transform
+      for (let j = 0; 2 * j < rows; j++) {
+        const w = W[j]; if (!w) continue;
+        const o = j * nlon, j2 = rows - 1 - j, o2 = j2 * nlon, pair = j2 !== j;
+        for (let i = 0; i < nlon; i++) { fRe[i] = a[o + i]; fIm[i] = pair ? a[o2 + i] : 0; }
+        fft(fRe, fIm);
+        for (let i = 0; i < nlon; i++) { const t = fRe[i] * w[i]; fRe[i] = fIm[i] * w[i]; fIm[i] = t; } // swap: inverse via the forward transform
+        fft(fRe, fIm);
+        for (let i = 0; i < nlon; i++) { a[o + i] = fIm[i] / nlon; if (pair) a[o2 + i] = fRe[i] / nlon; }
+      }
+    }
+
+    // ---- dynamics ----------------------------------------------------------------------
+    const K = F(), Z = FV(), phi = LV_(F), D = LV_(F), W = LV_(F); // W[l]: divergence summed from the top down to level l
+    const IV = NL, IT = 2 * NL, IE = 3 * NL, IQ = 3 * NL + 1, NQ = CLASSIC ? 1 : NL, NT = IQ + NQ; // u[l] v[l] th[l] eta q[l]
+    const mk = () => [...LV_(F), ...LV_(FV), ...LV_(F), F(), ...Array.from({ length: NQ }, F)];
+    let tA = mk(), tB = mk(), tC = mk();
+    const prog = [...u, ...v, ...th, eta, ...(CLASSIC ? [q] : qL)];
+    const dxe = new Float64Array(nlat), dxeE = new Float64Array(nlat + 1), dy = RE * dphi;
+    for (let j = 0; j < nlat; j++) dxe[j] = RE * Math.max(cosc[j], Math.cos(60 * DEG)) * dlam;
+    for (let j = 0; j <= nlat; j++) dxeE[j] = RE * Math.max(cose[j], Math.cos(60 * DEG)) * dlam;
+
+    function levelTend(l, du, dv, dth) {
+      const U = u[l], V = v[l], T = th[l], P = phi[l], Dl = D[l], HU = hU[l], HV = hV[l];
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon, on = o + nlon, ce = cose[j], cn = cose[j + 1], ic = 0.25 / cosc[j];
+        for (let i = 0; i < nlon; i++) {
+          const ip = i + 1 === nlon ? 0 : i + 1;
+          const a = U[o + i], b = U[o + ip], c = V[o + i], d = V[on + i];
+          K[o + i] = 0.25 * (a * a + b * b) + ic * (c * c * ce + d * d * cn);
+        }
+      }
+      for (let j = 1; j < nlat; j++) {
+        const o = j * nlon, os = o - nlon, r = 1 / (RE * cose[j]), cj = cosc[j], cs = cosc[j - 1];
+        for (let i = 0; i < nlon; i++) {
+          const im = i === 0 ? nlon - 1 : i - 1;
+          Z[o + i] = fe[j] + r * ((V[o + i] - V[o + im]) / dlam - (U[o + i] * cj - U[os + i] * cs) / dphi);
+        }
+      }
+      let sS = 0, sN = 0; const oN = (nlat - 1) * nlon;
+      for (let i = 0; i < nlon; i++) { sS += U[i]; sN += U[oN + i]; }
+      const zS = -2 * OMEGA - sS * RE * cosc[0] * dlam / capArea, zN = 2 * OMEGA + sN * RE * cosc[nlat - 1] * dlam / capArea;
+      for (let i = 0; i < nlon; i++) { Z[i] = zS; Z[nlat * nlon + i] = zN; }
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon, on = o + nlon, os = o - nlon, ce = cose[j], cn = cose[j + 1], icj = 1 / cosc[j];
+        const rx = 1 / (RE * cosc[j] * dlam), ry = 1 / (RE * dphi), rd = 1 / (RE * cosc[j]);
+        for (let i = 0; i < nlon; i++) {
+          const im = i === 0 ? nlon - 1 : i - 1, ip = i + 1 === nlon ? 0 : i + 1, k = o + i;
+          const vb = 0.25 * ((V[o + im] + V[k]) * ce + (V[on + im] + V[on + i]) * cn) * icj;
+          du[k] = 0.5 * (Z[k] + Z[on + i]) * vb - (P[k] - P[o + im] + K[k] - K[o + im]) * rx;
+          if (j > 0) {
+            const ub = 0.25 * (U[k] + U[o + ip] + U[os + i] + U[os + ip]);
+            dv[k] = -0.5 * (Z[k] + Z[o + ip]) * ub - (P[k] - P[os + i] + K[k] - K[os + i]) * ry;
+          }
+          const ue = U[o + ip] * HU[o + ip], uw = U[k] * HU[k], vs = V[k] * ce * HV[k], vn = V[on + i] * cn * HV[on + i]; // mass fluxes through the open part of each face
+          Dl[k] = ((ue - uw) / dlam + (vn - vs) / dphi) * rd;
+          const t = T[k];
+          const fx = ue * 0.5 * (t + T[o + ip]) - uw * 0.5 * (t + T[o + im]);
+          const fy = (j < nlat - 1 ? vn * 0.5 * (t + T[on + i]) : 0) - (j > 0 ? vs * 0.5 * (t + T[os + i]) : 0);
+          dth[k] = -(fx / dlam + fy / dphi) * rd;
+        }
+      }
+    }
+    function lapC(a, out, nu) { // adds nu*laplacian(a) to out (cell-centred)
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon, rx = nu / (dxe[j] * dxe[j]), ry = nu / (cosc[j] * dy * dy), ce = cose[j], cn = cose[j + 1];
+        for (let i = 0; i < nlon; i++) {
+          const im = i === 0 ? nlon - 1 : i - 1, ip = i + 1 === nlon ? 0 : i + 1, k = o + i, c = a[k];
+          let s = rx * (a[o + ip] - 2 * c + a[o + im]);
+          if (j < nlat - 1) s += ry * cn * (a[k + nlon] - c);
+          if (j > 0) s -= ry * ce * (c - a[k - nlon]);
+          out[k] += s;
+        }
+      }
+    }
+    function lapE(a, out, nu) {
+      for (let j = 1; j < nlat; j++) {
+        const o = j * nlon, rx = nu / (dxeE[j] * dxeE[j]), ry = nu / (cose[j] * dy * dy), cs = cosc[j - 1], cn = cosc[j];
+        for (let i = 0; i < nlon; i++) {
+          const im = i === 0 ? nlon - 1 : i - 1, ip = i + 1 === nlon ? 0 : i + 1, k = o + i, c = a[k];
+          out[k] += rx * (a[o + ip] - 2 * c + a[o + im]) + ry * (cn * (a[k + nlon] - c) - cs * (c - a[k - nlon]));
+        }
+      }
+    }
+    function hydro() { // geopotential on every level from the surface pressure and potential temperature
+      const c2 = p.cExt * p.cExt;
+      for (let k = 0; k < n; k++) phi[NB][k] = c2 * eta[k] + CP * th[NB][k] * (1 - PI1);
+      for (let l = NB - 1; l >= 0; l--) {
+        const a = CP * (PI[l + 1] - PIh[l]), b = CP * (PIh[l] - PI[l]), P = phi[l], Pb = phi[l + 1], Tb = th[l + 1], T = th[l];
+        for (let k = 0; k < n; k++) P[k] = Pb[k] + a * Tb[k] + b * T[k];
+      }
+    }
+    function tendencies(t) {
+      hydro();
+      for (let l = 0; l < NL; l++) { t[IV + l].fill(0); levelTend(l, t[l], t[IV + l], t[IT + l]); }
+      for (let l = 0; l < NL; l++) { const Wl = W[l], Dl = D[l], Wa = l > 0 ? W[l - 1] : null; for (let k = 0; k < n; k++) Wl[k] = (Wa ? Wa[k] : 0) + Dl[k]; }
+      { const Wb = W[NB], te = t[IE], r = 1 / NL; for (let k = 0; k < n; k++) te[k] = -r * Wb[k]; }
+      // vertical advection of potential temperature (flux form, energy-consistent interface values)
+      for (let l = 0; l < NL; l++) {
+        const tt = t[IT + l], Wl = W[l], T = th[l];
+        if (l === NB) { for (let k = 0; k < n; k++) tt[k] += Wl[k] * T[k]; }
+        else {
+          const Tb = th[l + 1], tb = t[IT + l + 1], a = wLo[l], b = wHi[l];
+          for (let k = 0; k < n; k++) { const f = Wl[k] * (a * Tb[k] + b * T[k]); tt[k] += f; tb[k] -= f; }
+        }
+      }
+      for (let l = 0; l < NL; l++) { const tt = t[IT + l], h = hC[l]; for (let k = 0; k < n; k++) tt[k] /= h[k]; } // flux divergence -> tendency of the thinner cell
+      // vertical advection of momentum (upwind)
+      for (let l = 0; l < NB; l++) {
+        const Wl = W[l], Ua = u[l], Ub = u[l + 1], Va = v[l], Vb = v[l + 1], tua = t[l], tub = t[l + 1], tva = t[IV + l], tvb = t[IV + l + 1];
+        for (let j = 0; j < nlat; j++) {
+          const o = j * nlon, os = o - nlon;
+          for (let i = 0; i < nlon; i++) {
+            const im = i === 0 ? nlon - 1 : i - 1, k = o + i, d0 = Wl[k];
+            const du_ = 0.5 * (d0 + Wl[o + im]), sh = Ub[k] - Ua[k];
+            if (du_ > 0) tua[k] += du_ * sh; else tub[k] += du_ * sh;
+            if (j > 0) {
+              const dv_ = 0.5 * (d0 + Wl[os + i]), sv = Vb[k] - Va[k];
+              if (dv_ > 0) tva[k] += dv_ * sv; else tvb[k] += dv_ * sv;
+            }
+          }
+        }
+      }
+      // moisture, upwind
+      for (let m = 0; m < NQ; m++) {
+        const l = CLASSIC ? NB : m, Q = qL[l], Ul = u[l], Vl = v[l], HU = hU[l], HV = hV[l], HC = hC[l], tq = t[IQ + m], Wl = W[l], Wa = l > 0 ? W[l - 1] : null, Qa = l > 0 ? qL[l - 1] : null, Qb = l < NB ? qL[l + 1] : null;
+        for (let j = 0; j < nlat; j++) {
+          const o = j * nlon, on = o + nlon, os = o - nlon, rd = 1 / (RE * cosc[j]), ce = cose[j], cn = cose[j + 1];
+          for (let i = 0; i < nlon; i++) {
+            const im = i === 0 ? nlon - 1 : i - 1, ip = i + 1 === nlon ? 0 : i + 1, k = o + i;
+            const ue = Ul[o + ip] * HU[o + ip], uw = Ul[k] * HU[k], vs = Vl[k] * ce * HV[k], vn = Vl[on + i] * cn * HV[on + i], qc = Q[k];
+            const fx = ue * (ue > 0 ? qc : Q[o + ip]) - uw * (uw > 0 ? Q[o + im] : qc);
+            const fy = (j < nlat - 1 ? vn * (vn > 0 ? qc : Q[on + i]) : 0) - (j > 0 ? vs * (vs > 0 ? Q[os + i] : qc) : 0);
+            let s = -(fx / dlam + fy / dphi) * rd;
+            if (CLASSIC) { const d0 = Wa[k]; s += Wl[k] * qc - (d0 > 0 ? d0 * qc : 0); } // vapour leaving upward is rained out by the physics
+            else {
+              const wb = Wl[k]; s += wb * (Qb && wb > 0 ? Qb[k] : qc);
+              if (Wa) { const wa = Wa[k]; s -= wa * (wa > 0 ? qc : Qa[k]); }
+            }
+            tq[k] = s / HC[k];
+          }
+        }
+      }
+      for (let l = 0; l < NL; l++) { lapC(u[l], t[l], NU); lapE(v[l], t[IV + l], NU); lapC(th[l], t[IT + l], NU); }
+      for (let m = 0; m < NQ; m++) lapC(CLASSIC ? q : qL[m], t[IQ + m], NU);
+      for (let f = 0; f < NT; f++) { const isV = f >= IV && f < IT; filt(t[f], isV ? wE : wC, isV ? nlat + 1 : nlat); }
+    }
+    function dynStep() {
+      const t = tC; tC = tB; tB = tA; tA = t;
+      tendencies(tA);
+      let a = dt, b = 0, c = 0;
+      if (nstep === 1) { a = 1.5 * dt; b = -0.5 * dt; }
+      else if (nstep > 1) { a = 23 / 12 * dt; b = -16 / 12 * dt; c = 5 / 12 * dt; }
+      for (let f = 0; f < NT; f++) {
+        const x = prog[f], fa = tA[f], fb = tB[f], fcc = tC[f];
+        for (let k = 0, m = x.length; k < m; k++) x[k] += a * fa[k] + b * fb[k] + c * fcc[k];
+      }
+      for (let l = 0; l < NL; l++) for (let i = 0; i < nlon; i++) { v[l][i] = 0; v[l][nlat * nlon + i] = 0; }
+      for (let m = 0; m < NQ; m++) { const Q = CLASSIC ? q : qL[m]; for (let k = 0; k < n; k++) if (Q[k] < 0) Q[k] = 0; }
+    }
+
+    // ---- physics -------------------------------------------------------------------------
+    const albO = new Float64Array(nlat), hemiW = new Float64Array(nlat), sol = new Float64Array(nlat);
+    for (let j = 0; j < nlat; j++) {
+      albO[j] = p.albOcean0 + p.albOcean2 * 0.5 * (3 * sinc[j] * sinc[j] - 1);
+      hemiW[j] = 0.5 * (1 + Math.tanh(lat[j] / (15 * DEG)));
+    }
+    let tN = 15, tS = 15;
+    const precip = F(), evap = F(), cloud = F(), TaC = F(), taux = F(), tauy = F(), olrF = F(), asrF = F(), netSfc = F();
+    const sol2 = F(), lamC = new Float64Array(nlon), muBar = new Float64Array(nlat).fill(0.5);
+    for (let i = 0; i < nlon; i++) lamC[i] = -Math.PI + (i + 0.5) * dlam;
+    const M0 = (function () { const e = p.ecc, v0 = -p.peri * DEG, E0 = 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(v0 / 2), Math.sqrt(1 + e) * Math.cos(v0 / 2)); return E0 - e * Math.sin(E0); })();
+    const orb = { ls: 0, dec: 0, r: 1, phase: 0 };
+    let sunLon = 0, sunT = 0, oblNow = p.obliquity, solS = p.S0;
+    function setRotation() {
+      const f = Math.min(1, Math.max(0, time / (p.rotRampYr * yearSec)));
+      rotNow = p.rotDays * Math.pow(p.rotEnd / p.rotDays, f);
+      OMEGA = 2 * Math.PI / (rotNow * 86400); rotRev++;
+      for (let j = 0; j < nlat; j++) fc[j] = 2 * OMEGA * sinc[j];
+      for (let j = 0; j <= nlat; j++) fe[j] = 2 * OMEGA * Math.sin(late[j]);
+      solarDay = Math.abs(OMEGA - nOrb) > 1e-12 ? 2 * Math.PI / Math.abs(OMEGA - nOrb) / 86400 : Infinity;
+      diurnal = solarDay > 2;
+    }
+    function setSolar() {
+      sunLon -= (OMEGA - nOrb) * (time - sunT); sunT = time; // substellar longitude, integrated so that a changing spin does not make it jump
+      if (rotVaries) setRotation();
+      // obliquity cycle: the tilt swings by oblAmp around its set value with a period of oblPeriodYr years
+      oblNow = Math.min(90, Math.max(0, p.obliquity + (p.oblAmp ? p.oblAmp * Math.sin(2 * Math.PI * time / (p.oblPeriodYr * yearSec)) : 0)));
+      orb.obl = oblNow; orb.rotDays = p.locked ? p.yearDays : rotNow;
+      const e = p.ecc, tOrb = p.fixSeason != null ? p.fixSeason * yearSec : time, M = M0 + nOrb * tOrb;
+      let Ea = M; for (let it = 0; it < 8; it++) Ea -= (Ea - e * Math.sin(Ea) - M) / (1 - e * Math.cos(Ea));
+      const nu = 2 * Math.atan2(Math.sqrt(1 + e) * Math.sin(Ea / 2), Math.sqrt(1 - e) * Math.cos(Ea / 2)), Ls = nu + p.peri * DEG;
+      const rr = 1 - e * Math.cos(Ea), S = p.S0 / (rr * rr);
+      orb.ls = ((Ls / DEG) % 360 + 360) % 360; orb.dec = Math.asin(Math.sin(oblNow * DEG) * Math.sin(Ls)) / DEG; orb.r = rr; orb.phase = ((tOrb / yearSec) % 1 + 1) % 1;
+      solS = S;
+      if (!diurnal) {
+        const dc = Math.asin(Math.sin(oblNow * DEG) * Math.sin(Ls));
+        for (let j = 0; j < nlat; j++) { const s = EBM.insolation(S, oblNow, lat[j], Ls / (2 * Math.PI)); sol[j] = s;
+          const x = -Math.tan(lat[j]) * Math.tan(dc), h0 = x >= 1 ? 0 : x <= -1 ? Math.PI : Math.acos(x); muBar[j] = h0 > 0 ? Math.min(1, Math.max(0.05, s * Math.PI / (S * h0))) : 0.05; /* daytime-mean height of the star */ for (let i = 0; i < nlon; i++) sol2[j * nlon + i] = s; }
+        return;
+      }
+      const dec = Math.asin(Math.sin(oblNow * DEG) * Math.sin(Ls)), sd = Math.sin(dec), cd = Math.cos(dec);
+      const lamS = p.locked ? 0 : sunLon;
+      for (let j = 0; j < nlat; j++) {
+        let m = 0;
+        for (let i = 0; i < nlon; i++) { const cz = sinc[j] * sd + cosc[j] * cd * Math.cos(lamC[i] - lamS), v = cz > 0 ? S * cz : 0; sol2[j * nlon + i] = v; m += v; }
+        sol[j] = m / nlon;
+      }
+    }
+    const cT = new Float64Array(NL), cQ = new Float64Array(NL), cZ = new Float64Array(NL), cD = new Float64Array(NL);
+    // ---- banded radiation: called every radHours for every column; between calls the layer heating rates, the share of
+    // sunlight reaching the surface and the downward longwave are held, and the surface longwave is linearised about the surface temperature
+    const BAND = p.radScheme === 'banded' && !CLASSIC && !!Rad && !!RadCoef;
+    const radH = [], wBar = [], radSw = F(), radL0 = F(), radKl = F(), radTs = F(), cldTot = F(), radEvery = Math.max(1, Math.round(p.radHours * 3600 / dt));
+    let radCol = null, radIn = null, aerSpec = null;
+    if (BAND) {
+      for (let l = 0; l < NL; l++) { radH.push(F()); wBar.push(F()); }
+      radCol = Rad.create(RadCoef, NL);
+      const pl = new Float64Array(NL), dpl = new Float64Array(NL).fill(PS / NL), o3 = new Float64Array(NL), aer = new Float64Array(NL);
+      for (let l = 0; l < NL; l++) { pl[l] = sig[l] * PS; o3[l] = p.o3Scale * Rad.o3Layer(l * PS / NL, (l + 1) * PS / NL); }
+      aerSpec = Rad.AEROSOLS[p.aerType];
+      if (aerSpec && aerSpec.om && p.aerTau > 0) {
+        let s = 0; for (let l = 0; l < NL; l++) { aer[l] = Math.max(0, Math.min((l + 1) / NL, aerSpec.bot) - Math.max(l / NL, aerSpec.top)); s += aer[l]; }
+        for (let l = 0; l < NL; l++) aer[l] *= p.aerTau / (s || 1);
+      } else aerSpec = null;
+      radIn = { p: pl, dp: dpl, T: new Float64Array(NL), q: new Float64Array(NL), o3, Ts: 288, Tair: 288, mu: 0.5, S: 0, albVis: 0.06, albNir: 0.06,
+        co2: 0, ch4: 0, g: G, cf: new Float64Array(NL), lwp: new Float64Array(NL), iwp: new Float64Array(NL), sfrac: Rad.starBands(RadCoef, p.starTeff),
+        aer: aerSpec ? { tau: aer, om: aerSpec.om, g: aerSpec.g, ang: aerSpec.ang } : null };
+    }
+    const SIGMA = 5.670374e-8;
+    function radStep() {
+      const c = radIn, ICEA = BIOMES[1], near = (1 - sig[NB]) / 0.25, hk = G / (CP * PS / NL);
+      const wRel = Math.min(1, p.radHours / 6), wSc = PS / NL / p.cldOmega;
+      c.co2 = Math.max(p.co2, 1e-6) * 280e-6; c.ch4 = Math.max(p.ch4ppm, 1e-4) * 1e-6;
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i, S = sol2[k], ts = Ts[k] + 273.15, land = geo[k] === LAND;
+        const conv = p.cldConv * Math.min(1, precip[k] * 86400 / 10);
+        for (let l = 0; l < NL; l++) wBar[l][k] += wRel * (W[l][k] - wBar[l][k]);
+        let tot = 1;
+        for (let l = 0; l < NL; l++) {
+          const T = th[l][k] * PI[l], qs = qsat(T, sig[l] * PS), rh = qL[l][k] / qs;
+          c.T[l] = T; c.q[l] = Math.max(qL[l][k], 1e-7) * p.h2oScale;
+          let cf = 0;
+          if (sig[l] > 0.12) {
+            const x = Math.min(1, Math.max(0, (rh - p.cldRH) / (1 - p.cldRH))), up = Math.min(1, Math.max(0, 0.5 * (wBar[l][k] + wBar[l ? l - 1 : 0][k]) * wSc)), c0 = sig[l] > 0.75 ? p.cldLow : p.cldBack;
+            cf = x * (c0 + (p.cldMax - c0) * up); if (sig[l] > 0.3 && sig[l] < 0.92) cf = Math.max(cf, conv); }
+          let thin = 1; // layers overlap randomly, so thinner layers each hold less cover: total cover and water then do not depend on NL
+          if (cf > 0 && NL !== 8) { const c8 = cf; cf = 1 - Math.pow(1 - c8, 8 / NL); thin = c8 / Math.max(cf, 1e-6); }
+          const w = cf > 0 ? Math.min(p.cldCap, thin * p.cldWater * qs * PS / NL / G * 1000) : 0, fi = Math.min(1, Math.max(0, (263 - T) / 25));
+          c.cf[l] = cf; c.lwp[l] = w * (1 - fi); c.iwp[l] = w * fi * 0.5; tot *= 1 - cf;
+        }
+        cldTot[k] = 1 - tot;
+        c.Ts = ts; c.Tair = TaC[k] + 273.15; c.S = S;
+        c.mu = diurnal ? Math.max(S / Math.max(solS, 1), 0.02) : muBar[j];
+        let av = p.oceanAlb, an = p.oceanAlb;
+        if (land) {
+          const b = BIOMES[p.vegFeedback && biome[k] > 1 ? biome[k] : 5], fs = Math.min(1, Math.max(0, -Ts[k] / 10));
+          av = b.vis + (ICEA.vis - b.vis) * fs; an = b.nir + (ICEA.nir - b.nir) * fs;
+        } else if (E[k] < 0) { const f = Math.min(1, -E[k] / LF / p.iceRamp); av += (ICEA.vis - av) * f; an += (ICEA.nir - an) * f; }
+        else if (S > 0) { av = an = Math.min(0.4, p.oceanAlb * 0.5 + 0.02 / (c.mu + 0.1)); }
+        c.albVis = av; c.albNir = an;
+        const o = radCol.column(c);
+        for (let l = 0; l < NL; l++) radH[l][k] = o.heat[l] * hk;
+        radSw[k] = S > 0 ? o.swSfc / S : 0;
+        const kl = 4 * SIGMA * ts * ts * ts;
+        radKl[k] = kl; radTs[k] = Ts[k]; radL0[k] = SIGMA * ts * ts * ts * ts - o.lwDnSfc - kl * Ts[k];
+        olrF[k] = o.olr; asrF[k] = S - o.swUpTop;
+      }
+    }
+    function physics() {
+      if (BAND && nstep % radEvery === 0) radStep();
+      const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)), olrCold = (p.A - 80 * p.B) * Math.max(0.2, Abase / p.A);
+      const U1 = u[NB], V1 = v[NB], U0 = u[0], V0 = v[0], wm = p.windMax, T0 = th[0], T1 = th[NB], D0 = D[0];
+      const near = (1 - sig[NB]) / 0.25, qSR = 1 - (1 - p.qSurfRatio) * near, wF = 1 - (1 - p.windFrac) * near; // bottom level -> near-surface ratios
+      const rb = (p.radLow - 0.5) * 8, ra = 1 - rb / 2, rst = Math.min(1, dt / (p.tauStrat * 86400));
+      const kmix = Math.min(0.25, p.mixDepth * p.mixDepth * NL * NL * dt / (p.tauMix * 86400)), LC = LV / CP, dmin = p.dthMin / (PIC1 - PIC0);
+      const dmax = dmin * p.invMax, rinv = Math.min(0.5, dt / (p.tauInv * 86400));
+      let NS = 0; for (let l = 0; l < NL; l++) if (sig[l] >= 0.8) NS++; NS = Math.max(NS, 1); // convective source layer
+      const rc = Math.min(1, dt / (p.tauConv * 3600)), hc = dt / (CP * MASS);
+      const kO = 1 / (1 + dt / (p.tauDragOcean * 86400)), lapse = p.lapse * G / 9.81, Hq = p.oroScale * 9.81 / G;
+      let sn = 0, ss = 0, sw = 0;
+      const pe = 1 - Math.exp(-dt / (2 * 86400));
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon;
+        const Aeff = Abase + (p.B - p.Blocal) * (hemiW[j] * tN + (1 - hemiW[j]) * tS);
+        for (let i = 0; i < nlon; i++) {
+          const ip = i + 1 === nlon ? 0 : i + 1, k = o + i;
+          let t1 = T1[k], t0 = T0[k], qq = q[k], pr = 0;
+          const S = sol2[k], zs = elev[k];
+          const Tk1 = t1 * PI1, ta = Tk1 + p.sfcLapse * t1 * (1 - PI1) - 273.15 - lapse * zs;
+          const uc = 0.5 * (U1[k] + U1[o + ip]) * wF, vc = 0.5 * (V1[k] + V1[k + nlon]) * wF;
+          const ws = Math.sqrt(uc * uc + vc * vc + p.gust * p.gust);
+          const ch = RHO_A * p.Cd * ws, land = geo[k] === LAND, sf = 1 - p.swAtm;
+          // outgoing longwave: linear fit near Earth temperatures, T^4 floor so that very cold air still radiates
+          const olr = Math.max(Aeff + p.Blocal * ta, olrCold * Math.pow(Math.max(ta + 273.15, 1) / 193.15, 4));
+          const kl = BAND ? radKl[k] : p.lwK, lw0 = BAND ? radL0[k] + kl * ta : p.lw0 * Math.min(1, olr / 100), gf = p.geoFlux;
+          let ts, alb, ev = 0, fl, iceF = 0, swS = BAND ? radSw[k] * S : 0; // swS: sunlight absorbed by the surface (banded scheme)
+          const lwc = kl + ch * CP;
+          if (land) {
+            ts = Tl[k];
+            const fs = Math.min(1, Math.max(0, -ts / 10)), a0 = Math.min(albO[j] + albL[k], p.albIce);
+            alb = a0 + (p.albIce - a0) * fs;
+            const beta = Math.min(1, Wsoil[k] / (0.75 * p.soilMax)) * (1 - fs);
+            { const qs0 = qsat(ts + 273.15, PS); ev = ch * beta * Math.max(0, qs0 - Math.max(qq / qSR, 0.5 * p.blRH * qs0)); }
+            fl = lw0 + lwc * (ts - ta);
+            if (!BAND) swS = sf * S * (1 - alb);
+            Tl[k] = ts + dt / p.Cl * (swS - fl - LV * ev + gf);
+          } else if (E[k] >= 0) {
+            ts = p.Tf + E[k] / Co; alb = albO[j];
+            { const qs0 = qsat(ts + 273.15, PS); ev = ch * Math.max(0, qs0 - Math.max(qq / qSR, p.blRH * qs0)); }
+            fl = lw0 + lwc * (ts - ta);
+            if (!BAND) swS = sf * S * (1 - alb);
+            E[k] += dt * (swS - fl - LV * ev + gf);
+          } else {
+            const h = -E[k] / LF, f = Math.min(1, h / p.iceRamp);
+            iceF = f;
+            alb = albO[j] + (Math.max(p.albIce, albO[j]) - albO[j]) * f;
+            const kap = p.kIce / Math.max(h, 0.05);
+            if (!BAND) swS = sf * S * (1 - alb);
+            ts = (swS - lw0 + lwc * ta + kap * p.Tf) / (lwc + kap);
+            if (ts > 0) ts = 0;
+            fl = lw0 + lwc * (ts - ta);
+            E[k] += dt * (swS - fl + gf);
+          }
+          Ts[k] = ts; TaC[k] = ta;
+          netSfc[k] = swS - fl - LV * ev;
+          if (!BAND) { asrF[k] = S * (1 - alb); olrF[k] = olr; }
+          // atmosphere: surface fluxes and longwave cooling
+          const rad = 0.5 * (olr - p.swAtm * S * (1 - alb));
+          let qs;
+          if (CLASSIC) {
+            let Tl1 = Tk1 + hc * (fl - 2 * p.radLow * rad), Tu = t0 * PI0 - hc * 2 * (1 - p.radLow) * rad;
+            qq += ev * dt / MASS;
+            if (zs > 0) { // upslope flow rains out on the windward side of mountains
+              const w = uc * dzdx[k] + vc * dzdy[k];
+              if (w > 0) { const dq = qq * Math.min(0.5, w * dt / Hq); qq -= dq; pr += dq; Tl1 += LV * dq / CP; }
+            }
+            // large-scale ascent: vapour carried into the upper level condenses
+            const d0 = D0[k];
+            if (d0 > 0) {
+              const dq = d0 * qq * dt;
+              pr += dq;
+              Tu += p.ascentEff * LV * dq / CP; Tl1 += (1 - p.ascentEff) * LV * dq / CP;
+            }
+            t0 = Tu / PI0; t1 = Tl1 / PI1;
+            // moist convection
+            const I = LV * qq / (CP * PIM) - (t0 - t1);
+            if (I > 0) {
+              const dq = Math.min(0.5 * qq, rc * I * CP * PIM / (2 * LV));
+              qq -= dq; pr += dq; t0 += LV * dq / (CP * PI0);
+            }
+            if (t0 < t1 + p.dthMin) { const d = t1 + p.dthMin - t0; t0 += d * PI1 / (PI0 + PI1); t1 -= d * PI0 / (PI0 + PI1); }
+            // large-scale condensation
+            const T1k = t1 * PI1, qs_ = qsat(T1k, 0.75 * PS);
+            if (qq > qs_) {
+              const dq = (qq - qs_) / (1 + LV * LV * qs_ / (CP * RV * T1k * T1k));
+              qq -= dq; pr += dq; t1 += LV * dq / (CP * PI1);
+            }
+            T0[k] = t0; T1[k] = t1; q[k] = qq; qs = qs_;
+          } else {
+            // ---- multi-level column --------------------------------------------------------
+            for (let l = 0; l < NL; l++) { cT[l] = th[l][k] * PI[l]; cQ[l] = qL[l][k]; }
+            // radiation: the column total is the fitted OLR minus absorbed sunlight; cooling is weighted toward the lower levels,
+            // and levels colder than the radiative skin temperature are warmed at the expense of the rest of the column
+            if (BAND) { // layer heating from the banded scheme (it already holds the surface's longwave); the surface adds sensible heat
+              for (let l = 0; l < NL; l++) cT[l] += radH[l][k] * dt;
+              cT[NB] += hc * (ch * CP * (ts - ta) + kl * (ts - radTs[k]));
+            } else {
+            const R = 2 * rad, tst = p.tStrat * Math.sqrt(Math.sqrt(Math.max(olr, 0) / 240));
+            let H = 0;
+            for (let l = 0; l < NL; l++) if (cT[l] < tst) { const h = (tst - cT[l]) * rst; cT[l] += h; H += h; }
+            for (let l = 0; l < NL; l++) cT[l] -= (hc * R + H) * (ra + rb * sig[l]) / NL;
+            cT[NB] += hc * fl;
+            }
+            cQ[NB] += ev * dt / MASS;
+            if (zs > 0) {
+              const w = uc * dzdx[k] + vc * dzdy[k];
+              if (w > 0) { const dq = cQ[NB] * Math.min(0.5, w * dt / Hq); cQ[NB] -= dq; pr += dq; cT[NB] += LC * dq; }
+            }
+            // boundary-layer mixing of moisture
+            for (let l = NB - 1; l >= 0 && sig[l] > 0.7; l--) { const d = kmix * (cQ[l + 1] - cQ[l]); cQ[l] += d; cQ[l + 1] -= d; }
+            // moist convection: air from the source layer rises while its moist static energy exceeds the saturation value aloft
+            {
+              let hs = 0, qsum = 0, z = 0;
+              cZ[NB] = 0;
+              for (let l = NB - 1; l >= 0; l--) { z += cT[l + 1] / PI[l + 1] * (PI[l + 1] - PIh[l]) + cT[l] / PI[l] * (PIh[l] - PI[l]); cZ[l] = z; }
+              for (let l = NB; l > NB - NS; l--) { hs += cT[l] + cZ[l] + LC * cQ[l]; qsum += cQ[l]; }
+              hs /= NS;
+              let need = 0, top = NB - NS + 1;
+              for (let l = NB - NS; l >= 0; l--) {
+                const T = cT[l], qsl = qsat(T, sig[l] * PS), B = hs - (T + cZ[l] + LC * qsl);
+                if (B <= 0) break;
+                const dT = 0.5 * rc * B / (1 + LC * LV * qsl / (RV * T * T));
+                cD[l] = dT; need += dT; top = l;
+              }
+              if (need > 0 && qsum > 0) {
+                const f = Math.min(1, 0.5 * qsum * LC / need), dq = f * need / LC;
+                for (let l = NB - NS; l >= top; l--) cT[l] += f * cD[l];
+                for (let l = NB; l > NB - NS; l--) cQ[l] -= dq * cQ[l] / qsum;
+                pr += dq;
+              }
+            }
+            // minimum stratification (unresolved dry and shallow mixing), conserving enthalpy
+            for (let it = 0; it < 2; it++) for (let l = NB - 1; l >= 0; l--) {
+              const d = cT[l + 1] / PI[l + 1] + dmin * (PI[l + 1] - PI[l]) - cT[l] / PI[l];
+              if (d > 0) { const w = d / (PI[l] + PI[l + 1]); cT[l] += w * PI[l + 1] * PI[l]; cT[l + 1] -= w * PI[l] * PI[l + 1]; }
+            }
+            for (let l = NB - 1; l >= 0 && sig[l] > 0.4; l--) { // radiative and turbulent coupling limits lower-tropospheric inversions
+              const d = cT[l] / PI[l] - cT[l + 1] / PI[l + 1] - dmax * (PI[l + 1] - PI[l]);
+              if (d > 0) { const w = rinv * d / (PI[l] + PI[l + 1]); cT[l] -= w * PI[l + 1] * PI[l]; cT[l + 1] += w * PI[l] * PI[l + 1]; }
+            }
+            // large-scale condensation
+            for (let l = 0; l < NL; l++) {
+              const T = cT[l], qsl = qsat(T, sig[l] * PS);
+              if (cQ[l] > qsl) { const dq = (cQ[l] - qsl) / (1 + LC * LV * qsl / (RV * T * T)); cQ[l] -= dq; pr += dq; cT[l] += LC * dq; }
+              if (l === LQ) qs = qsl;
+              th[l][k] = cT[l] / PI[l]; qL[l][k] = cQ[l];
+            }
+            qq = cQ[LQ];
+          }
+          const P = pr * MASS / dt; // kg m-2 s-1
+          if (land) Wsoil[k] = Math.min(p.soilMax, Math.max(0, Wsoil[k] + dt * (P - ev)));
+          precip[k] += pe * (P - precip[k]); evap[k] += pe * (ev - evap[k]);
+          const rh = Math.min(1, qq / qs);
+          if (BAND) cloud[k] = cldTot[k]; else cloud[k] += 0.02 * (Math.min(1, Math.max(0, (rh - 0.6) / 0.4) * 0.6 + Math.min(1, P * 86400 / 12) * 0.7) - cloud[k]);
+          const st = RHO_A * p.Cd * ws * (1 - iceF);
+          taux[k] = st * uc; tauy[k] = st * vc;
+          if (j < nlat / 2) ss += ta * cosc[j]; else sn += ta * cosc[j];
+          if (j < nlat / 2) sw += cosc[j];
+        }
+      }
+      tN = sn / sw; tS = ss / sw;
+      // surface drag
+      for (let l = NL - 1; l >= 0; l--) {
+        const shape = CLASSIC ? (l === NB ? 1 : 0) : Math.max(0, (sig[l] - p.dragTop) / (sig[NB] - p.dragTop)) / p.dragFac;
+        const sponge = !CLASSIC && l === 0 && NL >= 6 ? 1 / (1 + dt / (p.tauSponge * 86400)) : 1;
+        const Ul = u[l], Vl = v[l], Tl_ = th[l], kOl = 1 / (1 + dt * shape / (p.tauDragOcean * 86400)), ipi = 1 / (CP * PI[l]);
+        for (let j = 0; j < nlat; j++) {
+          const o = j * nlon;
+          for (let i = 0; i < nlon; i++) {
+            const k = o + i;
+            if (shape > 0) {
+              const kd = geo[k] === LAND ? 1 / (1 + dt * shape * (1 + elev[k] / 1500) / (p.tauDragLand * 86400)) : kOl, ke = Ul[k] * Ul[k] + (j > 0 ? Vl[k] * Vl[k] : 0);
+              Tl_[k] += 0.5 * ke * (1 - kd * kd) * ipi; // frictional heating
+              Ul[k] *= kd;
+              if (j > 0) Vl[k] *= kd;
+            } else if (sponge < 1) { Ul[k] *= sponge; Vl[k] *= sponge; }
+            // safety sponge: winds beyond windMax are damped (never reached in Earth-like runs)
+            const a0 = Math.abs(Ul[k]); if (a0 > wm) Ul[k] *= wm / a0;
+            const b0 = Math.abs(Vl[k]); if (b0 > wm) Vl[k] *= wm / b0;
+          }
+        }
+      }
+    }
+
+    // ---- ocean -----------------------------------------------------------------------------
+    // parameterised overturning / eddy transport (same geometry rules as the EBM), once a day
+    let ebmGeom = EBM.createModel(p, geo);
+    const colT = new Float64Array(nlat), colO = new Float64Array(nlat), cE = new Float64Array(nlat - 1), cpp = new Float64Array(nlat), dpp = new Float64Array(nlat), capc = new Float64Array(nlat);
+    const cosE = new Float64Array(nlat - 1); for (let j = 0; j < nlat - 1; j++) cosE[j] = cose[j + 1];
+    const Hscale = 2 * Math.PI * RE * RE / nlon;
+    function tridiag(T, c, Cj, dto) {
+      let prevC = 0;
+      for (let j = 0; j < nlat; j++) {
+        const cu = j < nlat - 1 ? c[j] : 0, w = dto / (Cj[j] * cosc[j] * dphi);
+        const a = -w * prevC, b = 1 + w * (prevC + cu), cc = -w * cu;
+        if (j === 0) { cpp[0] = cc / b; dpp[0] = T[0] / b; }
+        else { const m = b - a * cpp[j - 1]; cpp[j] = cc / m; dpp[j] = (T[j] - a * dpp[j - 1]) / m; }
+        prevC = cu;
+      }
+      for (let j = nlat - 2; j >= 0; j--) dpp[j] -= cpp[j] * dpp[j + 1];
+      for (let j = 0; j < nlat; j++) T[j] = dpp[j];
+    }
+    const acc = newAcc();
+    function oceanDiffusion(dto) {
+      const Do = ebmGeom.Do;
+      for (let i = 0; i < nlon; i++) {
+        let any = false;
+        for (let j = 0; j < nlat; j++) {
+          const k = j * nlon + i;
+          if (geo[k] === LAND) { colO[j] = 0; capc[j] = 1e30; } else { colO[j] = p.Tf + Math.max(E[k], 0) / Co; capc[j] = Co; any = true; }
+          colT[j] = colO[j];
+        }
+        if (!any) continue;
+        for (let j = 0; j < nlat - 1; j++) cE[j] = (geo[j * nlon + i] !== LAND && geo[(j + 1) * nlon + i] !== LAND) ? p.oht * Do[j] * cosE[j] / dphi : 0;
+        tridiag(colT, cE, capc, dto);
+        for (let j = 0; j < nlat; j++) if (capc[j] < 1e29) E[j * nlon + i] += Co * (colT[j] - colO[j]);
+        for (let j = 0; j < nlat - 1; j++) acc.HO[j] -= Hscale * cE[j] * (colT[j + 1] - colT[j]) * dto;
+      }
+    }
+    // wind-driven currents: linear reduced-gravity shallow water, forward-backward
+    const wetU = new Uint8Array(n), wetV = new Uint8Array(nv);
+    function buildOceanMask() {
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i, im = i === 0 ? nlon - 1 : i - 1;
+        wetU[k] = geo[k] === OCEAN && geo[j * nlon + im] === OCEAN ? 1 : 0;
+        wetV[k] = j > 0 && geo[k] === OCEAN && geo[k - nlon] === OCEAN ? 1 : 0;
+        if (!wetU[k]) uo[k] = 0; if (!wetV[k]) vo[k] = 0; if (geo[k] !== OCEAN) ho[k] = 0;
+      }
+    }
+    buildOceanMask();
+    const uoN = F();
+    function oceanStep(dto) {
+      const gp = p.ocG, H = p.ocH, r = 1 / (1 + dto * p.ocFric), rh = 1 / (RHO_W * H);
+      // continuity
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon, rd = 1 / (RE * cosc[j]);
+        for (let i = 0; i < nlon; i++) {
+          const k = o + i; if (geo[k] !== OCEAN) continue;
+          const ip = i + 1 === nlon ? 0 : i + 1;
+          ho[k] -= dto * H * ((uo[o + ip] - uo[k]) / dlam + (vo[k + nlon] * cose[j + 1] - vo[k] * cose[j]) / dphi) * rd;
+        }
+      }
+      filt(ho, wC, nlat);
+      // u with old v
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon, rx = gp / (RE * cosc[j] * dlam); // same metric as the continuity equation: a mismatch here feeds a slow instability in the polar rows of fine grids
+        for (let i = 0; i < nlon; i++) {
+          const k = o + i; if (!wetU[k]) { uoN[k] = 0; continue; }
+          const im = i === 0 ? nlon - 1 : i - 1;
+          const vb = 0.25 * (vo[k] + vo[o + im] + vo[k + nlon] + vo[o + im + nlon]);
+          uoN[k] = r * (uo[k] + dto * (fc[j] * vb - rx * (ho[k] - ho[o + im]) + 0.5 * (taux[k] + taux[o + im]) * rh));
+        }
+      }
+      for (let j = 1; j < nlat; j++) {
+        const o = j * nlon, ry = gp / (RE * dphi);
+        for (let i = 0; i < nlon; i++) {
+          const k = o + i; if (!wetV[k]) continue;
+          const ip = i + 1 === nlon ? 0 : i + 1;
+          const ub = 0.25 * (uoN[k] + uoN[o + ip] + uoN[k - nlon] + uoN[o - nlon + ip]);
+          vo[k] = r * (vo[k] + dto * (-fe[j] * ub - ry * (ho[k] - ho[k - nlon]) + 0.5 * (tauy[k] + tauy[k - nlon]) * rh));
+        }
+      }
+      uo.set(uoN);
+      // safety limits far above any real current or layer displacement
+      for (let k = 0; k < n; k++) {
+        if (!wetU[k]) uo[k] = 0; else if (uo[k] > 3) uo[k] = 3; else if (uo[k] < -3) uo[k] = -3;
+        if (!wetV[k]) vo[k] = 0; else if (vo[k] > 3) vo[k] = 3; else if (vo[k] < -3) vo[k] = -3;
+        if (ho[k] > H) ho[k] = H; else if (ho[k] < -H) ho[k] = -H;
+      }
+      // advect mixed-layer heat (upwind, open water only)
+      if (p.ocAdv > 0) {
+        const s = p.ocAdv * dto;
+        for (let k = 0; k < n; k++) colTmp[k] = geo[k] === OCEAN ? Math.max(E[k], 0) : 0;
+        for (let j = 0; j < nlat; j++) {
+          const o = j * nlon, rd = 1 / (RE * Math.max(cosc[j], 0.2));
+          for (let i = 0; i < nlon; i++) {
+            const k = o + i; if (geo[k] !== OCEAN) continue;
+            const im = i === 0 ? nlon - 1 : i - 1, ip = i + 1 === nlon ? 0 : i + 1;
+            const ue = uo[o + ip], uw = uo[k], c = colTmp[k];
+            const vs = j > 0 ? vo[k] * cose[j] : 0, vn = j < nlat - 1 ? vo[k + nlon] * cose[j + 1] : 0;
+            const fx = ue * (ue > 0 ? c : colTmp[o + ip]) - uw * (uw > 0 ? colTmp[o + im] : c);
+            const fn = j < nlat - 1 ? vn * (vn > 0 ? c : colTmp[k + nlon]) : 0, fs = j > 0 ? vs * (vs > 0 ? colTmp[k - nlon] : c) : 0;
+            E[k] -= s * (fx / dlam + (fn - fs) / dphi) * rd;
+            if (j > 0) acc.HO[j - 1] += fs * RE * dlam * s;
+          }
+        }
+      }
+    }
+    const colTmp = F();
+
+    // ---- diagnostics -------------------------------------------------------------------------
+    function newAcc() {
+      return {
+        n: 0, t: 0, Ta: F(), Ts: F(), ice: F(), P: F(), TsMin: F().fill(1e9), TsMax: F().fill(-1e9),
+        zU0: new Float64Array(nlat), zU1: new Float64Array(nlat), zT0: new Float64Array(nlat), zT1: new Float64Array(nlat),
+        zASR: new Float64Array(nlat), zOLR: new Float64Array(nlat), zSol: new Float64Array(nlat), zP: new Float64Array(nlat), zE: new Float64Array(nlat),
+        psi: new Float64Array(nlat - 1), HA: new Float64Array(nlat - 1), HO: new Float64Array(nlat - 1),
+        xU: new Float64Array(NL * nlat), xT: new Float64Array(NL * nlat), xQ: new Float64Array(NL * nlat), xPsi: new Float64Array(NB * (nlat - 1)) // latitude-level sections
+      };
+    }
+    function resetAcc() { const a = newAcc(); for (const k in a) acc[k] = a[k]; }
+    // ---- vegetation zones ------------------------------------------------------------------------
+    // Running climate of every cell (a plain average over the first year, then an exponential one with a one-year
+    // memory): mean temperature, its variance (which gives the warmest and coldest months) and precipitation.
+    const bT = F(), bT2 = F(), bP = F(), biome = new Uint8Array(n), albL = F().fill(p.albLand), albShow = F().fill(0.3);
+    let bioT = 0, bioLast = 0;
+    function bioUpdate() {
+      const dtE = time - bioLast; bioLast = time;
+      if (!(dtE > 0)) return;
+      bioT += dtE;
+      const w = Math.min(1, dtE / Math.min(bioT, yearSec)), fv = p.starFvis;
+      for (let k = 0; k < n; k++) {
+        const t = TaC[k];
+        bT[k] += w * (t - bT[k]); bT2[k] += w * (t * t - bT2[k]); bP[k] += w * (precip[k] * 86400 - bP[k]);
+        if (geo[k] !== LAND) { biome[k] = 0; albL[k] = p.albLand; continue; }
+        const tm = bT[k], amp = 1.41 * Math.sqrt(Math.max(0, bT2[k] - tm * tm)), warm = tm + amp, cold = tm - amp, pr = bP[k], dry = 0.25 + 0.02 * Math.max(tm, 0);
+        const b = warm < 0 ? 1 : warm < 10 ? 2 : pr < dry ? 6 : pr < 2 * dry ? 5 : tm >= 18 ? (pr >= 4 ? 8 : 7) : cold < -3 ? 3 : 4;
+        biome[k] = b;
+        albL[k] = p.vegFeedback ? p.albLand + p.bioK * (fv * BIOMES[b].vis + (1 - fv) * BIOMES[b].nir - p.bioRef) : p.albLand;
+      }
+    }
+    function accumulate() {
+      bioUpdate();
+      acc.n++;
+      const T0 = th[LJ], T1 = th[NB], UJ = u[LJ], UB = u[NB];
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon;
+        let a0 = 0, a1 = 0, b0 = 0, b1 = 0, c = 0, d = 0, e = 0, f = 0;
+        for (let i = 0; i < nlon; i++) {
+          const k = o + i, ts = Ts[k];
+          acc.Ta[k] += TaC[k]; acc.Ts[k] += ts; acc.P[k] += precip[k];
+          if (geo[k] !== LAND && E[k] < 0) acc.ice[k] += 1;
+          if (ts < acc.TsMin[k]) acc.TsMin[k] = ts; if (ts > acc.TsMax[k]) acc.TsMax[k] = ts;
+          a0 += UJ[k]; a1 += UB[k]; b0 += T0[k]; b1 += T1[k]; c += asrF[k]; d += olrF[k]; e += precip[k]; f += evap[k];
+        }
+        acc.zU0[j] += a0 / nlon; acc.zU1[j] += a1 / nlon; acc.zT0[j] += b0 * PI[LJ] / nlon; acc.zT1[j] += b1 * PI1 / nlon;
+        acc.zASR[j] += c / nlon; acc.zOLR[j] += d / nlon; acc.zSol[j] += sol[j]; acc.zP[j] += e / nlon; acc.zE[j] += f / nlon;
+        for (let l = 0; l < NL; l++) {
+          const Ul = u[l], Tl_ = th[l], Ql = qL[l]; let su = 0, st = 0, sq = 0;
+          for (let i = 0; i < nlon; i++) { su += Ul[o + i]; st += Tl_[o + i]; sq += Ql[o + i]; }
+          acc.xU[l * nlat + j] += su / nlon; acc.xT[l * nlat + j] += st * PI[l] / nlon; acc.xQ[l * nlat + j] += sq / nlon;
+        }
+      }
+      for (let j = 1; j < nlat; j++) {
+        const o = j * nlon, w = MASS * RE * cose[j] * dlam; let vm = 0, s = 0;
+        for (let l = 0; l < NL; l++) { const Vl = v[l]; let m = 0; for (let i = 0; i < nlon; i++) m += Vl[o + i]; vsum[l] = m; vm += m; }
+        vm /= NL * nlon;
+        for (let l = 0, m = 0; l < NB; l++) { m += vsum[l] - vm * nlon; acc.xPsi[l * (nlat - 1) + j - 1] += m * w; if (l === LH) acc.psi[j - 1] += m * w; }
+        for (let l = 0; l < NL; l++) {
+          const Vl = v[l], Tl_ = th[l], Pl = phi[l], Ql = qL[l], cp = CP * PI[l];
+          for (let i = 0; i < nlon; i++) {
+            const k = o + i, ks = k - nlon;
+            s += (Vl[k] - vm) * 0.5 * (cp * (Tl_[k] + Tl_[ks]) + Pl[k] + Pl[ks] + LV * (Ql[k] + Ql[ks]));
+          }
+        }
+        acc.HA[j - 1] += s * w;
+      }
+    }
+    const vsum = new Float64Array(NL);
+    function means() {
+      const m = Math.max(acc.n, 1), d = {
+        lat: Array.from(lat, x => x / DEG), latE: Array.from(cosE, (x, j) => late[j + 1] / DEG),
+        Ta: new Float32Array(n), Ts: new Float32Array(n), ice: new Float32Array(n), P: new Float32Array(n),
+        TsMin: Float32Array.from(acc.TsMin), TsMax: Float32Array.from(acc.TsMax),
+        zTa: new Float64Array(nlat), zTs: new Float64Array(nlat), zIce: new Float64Array(nlat), blocked: Array.from(ebmGeom.blockedE), days: acc.t / 86400
+      };
+      for (let k = 0; k < n; k++) { d.Ta[k] = acc.Ta[k] / m; d.Ts[k] = acc.Ts[k] / m; d.ice[k] = acc.ice[k] / m; d.P[k] = acc.P[k] / m * 86400; }
+      for (const key of ['zU0', 'zU1', 'zT0', 'zT1', 'zASR', 'zOLR', 'zSol', 'zP', 'zE']) d[key] = Array.from(acc[key], x => x / m);
+      d.zP = d.zP.map(x => x * 86400); d.zE = d.zE.map(x => x * 86400);
+      d.psi = Array.from(acc.psi, x => x / m / 1e9); // 1e9 kg/s
+      d.nlev = NL; d.sigma = Array.from(sig);
+      d.xU = Float32Array.from(acc.xU, x => x / m); d.xT = Float32Array.from(acc.xT, x => x / m - 273.15);
+      d.xQ = Float32Array.from(acc.xQ, x => x / m * 1000); d.xPsi = Float32Array.from(acc.xPsi, x => x / m / 1e9);
+      d.HA = Array.from(acc.HA, x => x / m / 1e15);
+      d.HO = Array.from(acc.HO, x => x / Math.max(acc.t, 1) / 1e15);
+      d.HT = d.HA.map((x, j) => x + d.HO[j]);
+      let gT = 0, gW = 0, gA = 0, gO = 0, gS = 0, gI = 0, gP = 0;
+      for (let j = 0; j < nlat; j++) {
+        let a = 0, t = 0, ic = 0;
+        for (let i = 0; i < nlon; i++) { a += d.Ta[j * nlon + i]; t += d.Ts[j * nlon + i]; ic += d.ice[j * nlon + i]; }
+        d.zTa[j] = a / nlon; d.zTs[j] = t / nlon; d.zIce[j] = ic / nlon;
+        gT += d.zTa[j] * cosc[j]; gW += cosc[j]; gA += d.zASR[j] * cosc[j]; gO += d.zOLR[j] * cosc[j]; gS += d.zSol[j] * cosc[j]; gI += d.zIce[j] * cosc[j]; gP += d.zP[j] * cosc[j];
+      }
+      d.global = { Ta: gT / gW, ASR: gA / gW, OLR: gO / gW, albedo: 1 - gA / gS, imbalance: (gA - gO) / gW, ice: gI / gW, P: gP / gW };
+      d.stone = { NH: ebmGeom.stone(d, 1), SH: ebmGeom.stone(d, -1) };
+      d.iceEdge = { NH: ebmGeom.iceEdge(d, 1), SH: ebmGeom.iceEdge(d, -1) };
+      return d;
+    }
+
+    // ---- driver --------------------------------------------------------------------------------
+    const stepsPerDay = Math.round(86400 / dt);
+    function step(nsteps) {
+      for (let s = 0; s < nsteps; s++) {
+        if (nstep % stepsPerDay === 0) oceanDiffusion(86400);
+        if (nstep % (diurnal ? 4 : stepsPerDay) === 0) setSolar();
+        dynStep();
+        if (!p.noPhys) physics();
+        if (nstep % 2 === 1 && !p.noPhys) oceanStep(2 * dt);
+        if (nstep % 16 !== 0 && !p.noPhys) { for (let f = 0; f < NL; f++) filt(th[f], wC, nlat); }
+        if (nstep % 16 === 0) { for (let f = 0; f < NL; f++) { filt(u[f], wC, nlat); filt(v[f], wE, nlat + 1); filt(th[f], wC, nlat); } filt(eta, wC, nlat); }
+        if (nstep % 8 === 0) accumulate();
+        nstep++; time += dt; acc.t += dt;
+      }
+    }
+    const zedM = F(); let zedT = -1;
+    function snapshot() {
+      const f32 = a => Float32Array.from(a);
+      const c = (U, V) => { // winds at cell centres
+        const a = new Float32Array(n), b = new Float32Array(n);
+        for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+          const k = j * nlon + i, ip = i + 1 === nlon ? 0 : i + 1;
+          a[k] = 0.5 * (U[k] + U[j * nlon + ip]); b[k] = 0.5 * (V[k] + V[k + nlon]);
+        }
+        return [a, b];
+      };
+      const [ul, vl] = c(u[NB], v[NB]), [uu, vu] = c(u[LJ], v[LJ]), [uc, vc] = c(uo, vo);
+      const ice = new Float32Array(n), z = new Float32Array(n), psa = new Float32Array(n), t500 = new Float32Array(n), pr = new Float32Array(n);
+      let gT = 0, gW = 0, gI = 0, gImb = 0, bad = false;
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i;
+        ice[k] = geo[k] !== LAND && E[k] < 0 ? -E[k] / LF : 0;
+        z[k] = p.cExt * p.cExt * eta[k] / G; psa[k] = p.cExt * p.cExt * eta[k] * RHO_A / 100; pr[k] = precip[k] * 86400;
+        t500[k] = (CLASSIC ? 0.5 * (th[0][k] + th[1][k]) : wLo[LH] * th[LH + 1][k] + wHi[LH] * th[LH][k]) * PIM - 273.15;
+        gT += TaC[k] * cosc[j]; gW += cosc[j]; gI += (ice[k] > 0 ? 1 : 0) * cosc[j]; gImb += (asrF[k] - olrF[k]) * cosc[j];
+        if (!(TaC[k] > -273 && TaC[k] < 400)) bad = true;
+      }
+      // waves: mid-level height with its zonal mean removed (and a running mean of it, which keeps the stationary part),
+      // and the mid-level vertical motion
+      const zed = new Float32Array(n), om = new Float32Array(n), Pa = phi[LH], Pb = phi[LH + 1], Wm = W[LH];
+      const wgt = zedT < 0 ? 1 : 1 - Math.exp(-Math.max(0, time - zedT) / (10 * 86400)); zedT = time;
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon; let m = 0;
+        for (let i = 0; i < nlon; i++) m += Pa[o + i] + Pb[o + i];
+        m /= 2 * nlon;
+        for (let i = 0; i < nlon; i++) { const k = o + i; zed[k] = (0.5 * (Pa[k] + Pb[k]) - m) / G; zedM[k] += wgt * (zed[k] - zedM[k]); om[k] = -Wm[k] * PS / NL * 864; }
+      }
+      for (let k = 0; k < n; k++) if (sol2[k] > 5) albShow[k] = 1 - asrF[k] / sol2[k]; // night side keeps its last daytime value
+      return {
+        biome: Float32Array.from(biome), alb: f32(albShow),
+        zed, zedM: f32(zedM), om,
+        time, year: time / yearSec, bad, orb: Object.assign({}, orb), global: { Ta: gT / gW, ice: gI / gW, imbalance: gImb / gW },
+        Ts: f32(Ts), Ta: f32(TaC), ul, vl, uu, vu, uc, vc, ice, z, psa, sol: f32(sol2), t500, precip: pr, q: Float32Array.from(q, x => x * 1000),
+        cloud: f32(cloud), soil: Float32Array.from(Wsoil, x => x / p.soilMax)
+      };
+    }
+    // warm anomaly injection (wave-maker experiments): amp K added to potential temperature
+    // at every level, Gaussian in horizontal space with the given width in degrees
+    function perturb(latC, lonC, amp, widthDeg) {
+      amp = amp || 8; widthDeg = widthDeg || 10;
+      const w2 = widthDeg * widthDeg, ca = Math.max(0.2, Math.cos(latC * DEG));
+      for (let j = 0; j < nlat; j++) {
+        const dlat = (lat[j] / DEG - latC);
+        for (let i = 0; i < nlon; i++) {
+          const lon = -180 + (i + 0.5) * 360 / nlon;
+          let dlon = lon - lonC; while (dlon > 180) dlon -= 360; while (dlon < -180) dlon += 360;
+          const wgt = amp * Math.exp(-(dlat * dlat + dlon * dlon * ca * ca) / w2);
+          if (wgt < 1e-3) continue;
+          const k = j * nlon + i;
+          for (let l = 0; l < NL; l++) th[l][k] += wgt;
+        }
+      }
+      stRev++;
+    }
+    function setParams(np) { Object.assign(p, np); }
+    function setGeo(g, e) {
+      for (let k = 0; k < n; k++) {
+        if (g[k] === geo[k]) continue;
+        if (g[k] === LAND && geo[k] !== LAND) Tl[k] = Ts[k];
+        if (g[k] !== LAND && geo[k] === LAND) E[k] = Tl[k] > p.Tf ? Co * (Tl[k] - p.Tf) : -LF * 0.5;
+      }
+      geo.set(g); setElev(e); ebmGeom = EBM.createModel(p, geo); buildOceanMask(); stRev++;
+    }
+    // ---- hooks for the WebGPU driver (gpu-dyn.js) ------------------------------------------------
+    // The GPU advances the atmosphere, land and the surface energy budget in chunks of steps; the ocean, the
+    // orbit and the diagnostics stay here and run once per chunk on the state it hands back.
+    let lastOcDay = -1;
+    function physParams() { // every scalar the column physics and the drag use, in the same form as physics()
+      const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)), near = (1 - sig[NB]) / 0.25, rb = (p.radLow - 0.5) * 8, dmin = p.dthMin / (PIC1 - PIC0);
+      let NS = 0; for (let l = 0; l < NL; l++) if (sig[l] >= 0.8) NS++;
+      return {
+        Abase, olrCold: (p.A - 80 * p.B) * Math.max(0.2, Abase / p.A), B: p.B, Blocal: p.Blocal, tN, tS, windMax: p.windMax,
+        qSR: 1 - (1 - p.qSurfRatio) * near, wF: 1 - (1 - p.windFrac) * near, rb, ra: 1 - rb / 2, rst: Math.min(1, dt / (p.tauStrat * 86400)),
+        kmix: Math.min(0.25, p.mixDepth * p.mixDepth * NL * NL * dt / (p.tauMix * 86400)), LC: LV / CP, dmin, dmax: dmin * p.invMax, rinv: Math.min(0.5, dt / (p.tauInv * 86400)),
+        NSrc: Math.max(NS, 1), rc: Math.min(1, dt / (p.tauConv * 3600)), hc: dt / (CP * MASS), lapse: p.lapse * G / 9.81, Hq: p.oroScale * 9.81 / G,
+        pe: 1 - Math.exp(-dt / (2 * 86400)), sfcLapse: p.sfcLapse, gust: p.gust, chFac: RHO_A * p.Cd, swAtm: p.swAtm, lw0: p.lw0, lwK: p.lwK, geoFlux: p.geoFlux,
+        albLand: p.albLand, albIce: p.albIce, soilMax: p.soilMax, blRH: p.blRH, Cl: p.Cl, Tf: p.Tf, Co, LF, iceRamp: p.iceRamp, kIce: p.kIce, radLow: p.radLow,
+        ascentEff: p.ascentEff, dthMin: p.dthMin, MASS, PS, dt, PI0, PI1, PIM, LQ, tStrat: p.tStrat, dragTop: p.dragTop, dragFac: p.dragFac,
+        tauDragOcean: p.tauDragOcean * 86400, tauDragLand: p.tauDragLand * 86400, sponge: !CLASSIC && NL >= 6 ? 1 / (1 + dt / (p.tauSponge * 86400)) : 1, CP, LV, RV
+      };
+    }
+    function gpuPre() { // before a chunk: daily ocean heat transport, position of the star
+      const day = Math.floor(nstep / stepsPerDay);
+      if (day !== lastOcDay) { lastOcDay = day; oceanDiffusion(86400); }
+      setSolar();
+    }
+    function gpuPost(m, dE) { // after a chunk of m steps: the arrays in state/sfc now hold the GPU's result
+      for (let k = 0; k < n; k++) if (geo[k] !== LAND) E[k] += dE[k];
+      const ns = Math.max(1, Math.ceil(m * dt / (p.ocDt || 1800))); // ocean sub-steps of at most half an hour (the layer depth is polar-filtered every step)
+      for (let s = 0; s < ns; s++) oceanStep(m * dt / ns);
+      let sn = 0, ss = 0, sw = 0;
+      for (let j = 0; j < nlat; j++) {
+        let a = 0; for (let i = 0; i < nlon; i++) a += TaC[j * nlon + i];
+        if (j < nlat / 2) { ss += a * cosc[j]; sw += nlon * cosc[j]; } else sn += a * cosc[j];
+      }
+      tN = sn / sw; tS = ss / sw;
+      for (let k = 0; k < n; k++) W[LH][k] = 0;
+      for (let l = 0; l <= LH; l++) { // mid-level vertical motion for the display (the GPU keeps its own copy for the dynamics)
+        const U = u[l], V = v[l], HU = hU[l], HV = hV[l], Wm = W[LH];
+        for (let j = 0; j < nlat; j++) {
+          const o = j * nlon, rd = 1 / (RE * cosc[j]), ce = cose[j], cn = cose[j + 1];
+          for (let i = 0; i < nlon; i++) {
+            const ip = o + (i + 1 === nlon ? 0 : i + 1), k = o + i;
+            Wm[k] += ((U[ip] * HU[ip] - U[k] * HU[k]) / dlam + (V[k + nlon] * cn * HV[k + nlon] - V[k] * ce * HV[k]) / dphi) * rd;
+          }
+        }
+      }
+      hydro(); accumulate();
+      nstep += m; time += m * dt; acc.t += m * dt;
+    }
+    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D },
+      gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC }, fixed: { geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
+      // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
+      dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };
+  }
+
+  const api = { createGCM, GDEFAULTS, BIOMES };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.ClimateGCM = api;
+})(typeof self !== 'undefined' ? self : this);

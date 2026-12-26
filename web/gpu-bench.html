@@ -1,0 +1,101 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Planet Climate Lab · WebGPU dynamical-core experiment</title>
+<style>body{font:14px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;background:#0d1117;color:#d6dde6}
+table{border-collapse:collapse;margin:1rem 0}td,th{border:1px solid #30363d;padding:.3rem .7rem;text-align:right}th{background:#161b22}
+button,select{font:inherit;padding:.3rem .6rem}pre{color:#8b98a8;white-space:pre-wrap}a{color:#58a6ff}</style>
+<h1>WebGPU dynamical-core experiment</h1>
+<p>Runs the model's dry dynamical core (winds, temperature, pressure, moisture transport, polar filter) on your GPU in 32-bit floats and on the CPU in 64-bit, from the same aquaplanet start, then compares speed and results. Physics, ocean and ice are switched off in both. <a href="index.html">Back to the simulator</a>.</p>
+<p>Grid <select id="grid"><option>36x72</option><option>64x128</option><option selected>96x144</option><option>180x360</option><option>360x720</option></select>
+Levels <select id="lev"><option>2</option><option selected>8</option><option>20</option></select>
+<button id="go">Run</button></p>
+<table id="out"><tr><th>Grid</th><th>Levels</th><th>GPU ms/step</th><th>CPU ms/step</th><th>Speed-up</th><th>GPU model days/s</th><th>max |Δu| after 1 day (m/s)</th><th>max |Δθ| (K)</th></tr></table>
+<pre id="log"></pre>
+<script src="model.js"></script><script src="terrain.js"></script><script src="gcm.js"></script><script src="gpu-dyn.js"></script>
+<script>
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
+let device = null, adapterInfo = '';
+async function getDevice() {
+  if (device) return device;
+  if (!navigator.gpu) throw new Error('This browser has no WebGPU.');
+  const a = await navigator.gpu.requestAdapter();
+  if (!a) throw new Error('No WebGPU adapter available.');
+  adapterInfo = [a.info.vendor, a.info.architecture, a.info.description].filter(Boolean).join(' ');
+  device = await a.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: a.limits.maxStorageBufferBindingSize, maxBufferSize: a.limits.maxBufferSize } });
+  device.addEventListener('uncapturederror', (e) => log('GPU error: ' + e.error.message));
+  log('Adapter: ' + adapterInfo);
+  return device;
+}
+function diff(a, L, st) { // max abs difference per field between GPU state a and the CPU state
+  const m = { u: 0, v: 0, th: 0, eta: 0, q: 0, umax: 0, bad: false };
+  const cmp = (key, off, ref) => { for (let k = 0; k < ref.length; k++) { const d = Math.abs(a[off + k] - ref[k]); if (!(d <= m[key])) m[key] = d; if (!isFinite(a[off + k])) m.bad = true; } };
+  for (let l = 0; l < L.NL; l++) { cmp('u', L.oU + l * L.n, st.u[l]); cmp('v', L.oV + l * L.nv, st.v[l]); cmp('th', L.oT + l * L.n, st.th[l]); for (const x of st.u[l]) m.umax = Math.max(m.umax, Math.abs(x)); }
+  cmp('eta', L.oE, st.eta);
+  if (L.NQ === 1) cmp('q', L.oQ, st.q); else for (let l = 0; l < L.NL; l++) cmp('q', L.oQ + l * L.n, st.qL[l]);
+  return m;
+}
+// opts: cmpSteps (CPU+GPU compared after this many steps, default one model day), gpuSteps, cpuSteps (timing)
+async function bench(nlat, nlon, nlev, opts) {
+  opts = opts || {};
+  const dev = await getDevice();
+  const g = ClimateGCM.createGCM({ nlat, nlon, nlev, noPhys: true }, new Uint8Array(nlat * nlon));
+  const gpu = await GPUDyn.createGPUDyn(g, dev), L = gpu.layout;
+  const res = { nlat, nlon, nlev, dt: g.dt, stepsPerDay: g.stepsPerDay, adapter: adapterInfo, checks: [] };
+  const cmp = opts.cmpSteps != null ? opts.cmpSteps : g.stepsPerDay;
+  let done = 0, cpuMs = 0;
+  for (const target of [1, 16, cmp].filter((x, i, a) => x <= cmp && a.indexOf(x) === i)) {
+    const t0 = performance.now(); g.step(target - done); cpuMs += performance.now() - t0;
+    gpu.step(target - done); done = target;
+    const m = diff(await gpu.download(), L, g.state); m.steps = target; res.checks.push(m);
+    await new Promise((r) => setTimeout(r));
+  }
+  res.cpuMsPerStep = done ? cpuMs / done : NaN;
+  if (opts.cpuSteps) { const t0 = performance.now(); g.step(opts.cpuSteps); res.cpuMsPerStep = (performance.now() - t0) / opts.cpuSteps; }
+  const ns = opts.gpuSteps || Math.max(64, g.stepsPerDay);
+  gpu.step(16); await gpu.done();
+  const t0 = performance.now(); gpu.step(ns); const fin = await gpu.download(); res.gpuMsPerStep = (performance.now() - t0) / ns; // timed through the read-back, so the work has really finished
+  res.gpuFinite = fin.every(isFinite); res.gpuStepsTotal = done + 16 + ns;
+  res.speedup = res.cpuMsPerStep / res.gpuMsPerStep; res.gpuDaysPerSec = 1000 / (res.gpuMsPerStep * g.stepsPerDay);
+  return res;
+}
+// full model (physics on): GPU and CPU from the same start, compared by their global means after `days`
+function stats(g) {
+  const s = g.snapshot(); let pm = 0, um = 0;
+  for (const x of s.precip) pm += x; for (const x of s.uu) um = Math.max(um, Math.abs(x));
+  return { Ta: s.global.Ta, ice: s.global.ice, imb: s.global.imbalance, precipMean: pm / s.precip.length, jetMax: um, bad: s.bad };
+}
+async function fullTest(nlat, nlon, nlev, days, opts) {
+  opts = opts || {};
+  const dev = await getDevice(); let geo = opts.geo ? Uint8Array.from(opts.geo) : new Uint8Array(nlat * nlon), elev = null;
+  if (opts.terrain) { const f = ClimateTerrain.flood(ClimateTerrain.generate(opts.terrain, 1, nlat, nlon), opts.land || 0.03, nlat, nlon); geo = f.geo; elev = f.elev; }
+  const par = Object.assign({ nlat, nlon, nlev }, opts.params || {});
+  const g = ClimateGCM.createGCM(par, geo, null, elev), gpu = await GPUDyn.createGPUDyn(g, dev, { physics: true });
+  const steps = Math.ceil(days * g.stepsPerDay / gpu.chunk) * gpu.chunk, res = { nlat, nlon, nlev, steps, adapter: adapterInfo };
+  await gpu.advance(gpu.chunk);
+  let t0 = performance.now(); await gpu.advance(steps - gpu.chunk); res.gpuMsPerStep = (performance.now() - t0) / (steps - gpu.chunk);
+  res.gpuDaysPerSec = 1000 / (res.gpuMsPerStep * g.stepsPerDay); res.gpu = stats(g);
+  if (opts.meanDays) { // time-mean eddy height and rain: rows at the requested latitudes, every 10 degrees of longitude
+    const m = new Float64Array(nlat * nlon), mp = new Float64Array(nlat * nlon), spd = Math.ceil(g.stepsPerDay / gpu.chunk) * gpu.chunk;
+    for (let dd = 0; dd < opts.meanDays; dd++) { await gpu.advance(spd); const sn = g.snapshot(); for (let k = 0; k < m.length; k++) { m[k] += sn.zed[k] / opts.meanDays; mp[k] += sn.precip[k] / opts.meanDays; } }
+    res.gpu2 = stats(g); res.rows = {};
+    for (const la of opts.lats || [32, 42, 52, 62]) { const j = Math.floor((la + 90) / 180 * nlat); res.rows['Z' + la] = Array.from({ length: 36 }, (_, c) => Math.round(m[j * nlon + c * nlon / 36])).join(' '); res.rows['P' + la] = Array.from({ length: 36 }, (_, c) => Math.round(10 * mp[j * nlon + c * nlon / 36])).join(' '); }
+  }
+  if (opts.cpu !== false) {
+    const c = ClimateGCM.createGCM(par, geo, null, elev), cs = opts.cpuSteps || steps;
+    t0 = performance.now(); c.step(cs); res.cpuMsPerStep = (performance.now() - t0) / cs; res.cpuSteps = cs; res.cpu = stats(c);
+    res.speedup = res.cpuMsPerStep / res.gpuMsPerStep;
+  }
+  return res;
+}
+document.getElementById('go').onclick = async () => {
+  const [nlat, nlon] = document.getElementById('grid').value.split('x').map(Number), nlev = +document.getElementById('lev').value;
+  log(`Running ${nlat}x${nlon} L${nlev} ...`);
+  await new Promise((r) => setTimeout(r, 30));
+  try {
+    const big = nlat >= 180, r = await bench(nlat, nlon, nlev, big ? { cmpSteps: 16 } : {});
+    const c = r.checks[r.checks.length - 1], f = (x, d) => isFinite(x) ? x.toFixed(d) : '–';
+    document.getElementById('out').insertAdjacentHTML('beforeend', `<tr><td>${nlat}×${nlon}</td><td>${nlev}</td><td>${f(r.gpuMsPerStep, 2)}</td><td>${f(r.cpuMsPerStep, 1)}</td><td>${f(r.speedup, 1)}×</td><td>${f(r.gpuDaysPerSec, 2)}</td><td>${big ? '(16 steps) ' : ''}${c.u.toExponential(1)}</td><td>${c.th.toExponential(1)}</td></tr>`);
+    log(JSON.stringify(r.checks));
+  } catch (e) { log('Failed: ' + e.message); }
+};
+</script>

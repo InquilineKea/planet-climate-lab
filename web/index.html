@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Planet Climate Lab</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="gcm.css">
+</head>
+<body>
+<header>
+  <h1>Planet Climate Lab</h1>
+  <span class="sub">Multi-level primitive-equation atmosphere, wind-driven ocean, sea ice, for Earth-like and exotic planets. Reference runs: <a href="https://doi.org/10.1175/2008JAS2680.1" target="_blank" rel="noopener">Enderton &amp; Marshall (2009)</a></span>
+  <a class="right" href="ebm.html">Energy balance model</a>
+</header>
+<div id="bar">
+  <button id="play" class="primary">Pause</button>
+  <div class="seg" id="speed"><button data-v="1">Slow</button><button data-v="2" class="on">Fast</button><button data-v="3">Max</button></div>
+  <label class="chk" title="Changing the grid reloads the page and restarts the run">Grid <select id="res"><option value="36">5° (36×72)</option><option value="48">3.75° (48×96)</option><option value="64">2.8° (64×128, T42-like)</option><option value="96">1.9°×2.5° (96×144, CAM4 grid)</option><option value="180">1° (180×360, needs GPU)</option></select></label>
+  <label class="chk" title="Number of atmospheric levels (equal-mass sigma layers). Changing it reloads the page and restarts the run; more levels run slower">Levels <select id="lev"><option value="2">2</option><option value="4">4</option><option value="8">8</option><option value="12">12</option><option value="16">16</option><option value="20">20</option></select></label>
+  <label class="chk" title="Where the model is computed. GPU uses WebGPU (32-bit floats) and is far faster on fine grids; CPU is the 64-bit reference core. Changing it reloads the page and restarts the run">Compute <select id="compute"><option value="0">CPU</option><option value="1">GPU</option></select></label>
+  <span id="clock" class="mono"></span>
+  <span id="rate" class="mono dim"></span>
+  <span id="status" class="dim"></span>
+  <button id="restart" class="right">Restart</button>
+</div>
+<main>
+  <aside class="panel" id="left">
+    <h2>World</h2>
+    <select id="preset"></select>
+    <p id="presetDesc" class="hint"></p>
+    <div class="row"><span class="lbl">Paint</span>
+      <div class="seg" id="brush"><button data-v="-1" class="on">Off</button><button data-v="1">Land</button><button data-v="0">Ocean</button><button data-v="2">Ridge</button><button data-v="4" title="Drop a +8 C warm anomaly where you click or drag: watch the waves it launches in the Hovmoller chart">Wave</button><button data-v="3">Mountain</button></div></div>
+    <label>Brush size <output id="brushSizeO"></output><input type="range" id="brushSize" min="1" max="6" value="2"></label>
+    <p class="hint">Drag to rotate, scroll to zoom. With a brush selected, drag paints. A ridge is a submerged barrier that blocks ocean currents; Mountain raises land by 500 m per pass. Wave drops a +8 °C warm anomaly (nothing is painted).</p>
+    <h2>Terrain</h2>
+    <label>Type <select id="terrain"></select></label>
+    <label>Land cover <output id="landO"></output><input type="range" id="land" min="0" max="100" step="1" value="30"></label>
+    <div class="row"><button id="reseed">New random terrain</button><span id="seedO" class="dim mono"></span></div>
+    <p class="hint">Generated terrain replaces the current map. Land cover sets the sea level.</p>
+    <h2>Planet</h2>
+    <label>Radius (Earth = 1) <output id="radiusO"></output><input type="range" id="radius" min="0.3" max="2.5" step="0.01" value="1"></label>
+    <label>Surface gravity (g) <output id="gravityO"></output><input type="range" id="gravity" min="0.2" max="3" step="0.01" value="1"></label>
+    <label>Rotation period <output id="rotO"></output><input type="range" id="rot" min="-2" max="8" step="0.001" value="0"></label>
+    <label class="chk"><input type="checkbox" id="locked"> Tidally locked (one side always faces the star)</label>
+    <label class="chk" title="Let the planet's spin change while the model runs: the rotation period moves from the value above to the value below over the chosen number of years. Changing it restarts the run"><input type="checkbox" id="rotRamp"> Rotation drifts during the run</label>
+    <label>…to a rotation period of <output id="rotEndO"></output><input type="range" id="rotEnd" min="-2" max="8" step="0.001" value="2"></label>
+    <label>…over (planet years) <output id="rotYrO"></output><input type="range" id="rotYr" min="1" max="100" step="1" value="5"></label>
+    <label title="The tilt swings above and below the Obliquity setting, like a Milankovitch cycle. 0 switches it off. Changing it restarts the run">Tilt cycle: swing (± °) <output id="oblAmpO"></output><input type="range" id="oblAmp" min="0" max="45" step="0.5" value="0"></label>
+    <label>Tilt cycle: period (planet years) <output id="oblPerO"></output><input type="range" id="oblPer" min="1" max="100" step="1" value="10"></label>
+    <label>Year length <output id="yearO"></output><input type="range" id="year" min="1" max="10" step="0.001" value="8.512"></label>
+    <label>Orbital eccentricity <output id="eccO"></output><input type="range" id="ecc" min="0" max="0.6" step="0.01" value="0"></label>
+    <label>Surface pressure (bar) <output id="psurfO"></output><input type="range" id="psurf" min="-2" max="3" step="0.001" value="0"></label>
+    <label>Closest approach to star (° after N spring equinox) <output id="periO"></output><input type="range" id="peri" min="0" max="360" step="1" value="283"></label>
+    <label>Internal heat flow (W/m²) <output id="geoO"></output><input type="range" id="geo" min="0" max="2" step="0.01" value="0"></label>
+    <p class="hint">Changing the planet restarts the model.</p>
+    <h2>Forcing</h2>
+    <label>CO₂ (× reference) <output id="co2O"></output><input type="range" id="co2" min="-3" max="12" step="0.25" value="0"></label>
+    <label title="Simple: fitted formulas for outgoing heat and absorbed sunlight (fast, runs on GPU). Banded: sunlight in 6 colour bands and heat radiation in 11 bands pass through every layer, absorbed by water vapour, CO₂, ozone and methane and scattered by air, clouds and aerosols. Banded needs 4 or more levels and runs on the CPU. Changing it restarts the run">Radiation
+      <select id="rad"><option value="simple" selected>Simple (fitted formulas)</option><option value="banded">Banded (gases, clouds, aerosols)</option></select></label>
+    <div id="radBox">
+    <p class="hint" id="radNote"></p>
+    <label title="CO₂ is the slider above: 1× is 280 ppm. The bands were fitted between 35 ppm and 1.8%; beyond that the scheme extrapolates">Methane (ppm) <output id="ch4O"></output><input type="range" id="ch4" min="-3.3" max="5" step="0.1" value="-0.3"></label>
+    <label title="Scales the ozone layer. 0 removes it: more ultraviolet reaches the ground and the upper air cools">Ozone (× Earth's) <output id="o3O"></output><input type="range" id="o3" min="0" max="3" step="0.05" value="1"></label>
+    <label title="Scales the water vapour the radiation sees, without changing rain or evaporation. A way to switch the water-vapour greenhouse up or down">Water vapour seen by radiation (×) <output id="h2oO"></output><input type="range" id="h2o" min="-4" max="2" step="0.25" value="0"></label>
+    <label title="A layer of small particles. Bright ones (sulfate) cool the surface by reflecting sunlight; dark ones (soot) warm the air they sit in and shade the ground. Hazes scatter blue light most, so their effect depends on the star">Aerosol
+      <select id="aer"><option value="none" selected>None</option><option value="sulfate">Sulfate haze (low, bright)</option><option value="dust">Mineral dust</option><option value="soot">Soot / smoke (absorbing)</option><option value="volcanic">Volcanic sulfate (stratosphere)</option><option value="tholin">Organic haze (high, Titan-like)</option></select></label>
+    <label>Aerosol optical depth (green light) <output id="aerTauO"></output><input type="range" id="aerTau" min="0" max="2" step="0.01" value="0.1"></label>
+    </div>
+    <label title="The star's colour. Redder stars put more of their light in the near-infrared, where ice and snow are darker, air scatters less and water vapour absorbs more. The amount of light is set separately by Stellar flux. Changing it restarts the run">Star type
+      <select id="star"><option value="6890">F2 · 6890 K (bluer, hotter)</option><option value="6540">F5 · 6540 K</option><option value="5860">G1 · 5860 K</option><option value="5772" selected>G2 · 5772 K (the Sun)</option><option value="5480">G8 · 5480 K</option><option value="5170">K1 · 5170 K</option><option value="4830">K3 · 4830 K</option><option value="4440">K5 · 4440 K</option><option value="3850">M0 · 3850 K</option><option value="3560">M2 · 3560 K (red dwarf)</option><option value="3060">M5 · 3060 K</option></select></label>
+    <p class="hint" id="starNote"></p>
+    <label class="chk" title="Vegetation zones are diagnosed from each land cell's running climate. With this on, their albedo (dark forest, bright desert) feeds back on the climate. Changing it restarts the run"><input type="checkbox" id="veg" checked> Biome albedo feedback</label>
+    <label>Stellar flux (% of Earth's) <output id="solarO"></output><input type="range" id="solar" min="0" max="200" step="0.5" value="100"></label>
+    <label>Obliquity (°) <output id="oblO"></output><input type="range" id="obl" min="0" max="90" step="0.5" value="23.5"></label>
+    <label>Deep-ocean heat transport (×) <output id="ohtO"></output><input type="range" id="oht" min="0" max="2" step="0.05" value="1"></label>
+    <label>Seasons
+      <select id="season"><option value="">Running through the year</option><option value="0">Held at northern spring equinox</option><option value="0.25">Held at northern summer solstice</option><option value="0.5">Held at northern autumn equinox</option><option value="0.75">Held at northern winter solstice</option></select></label>
+    <label>Initial state
+      <select id="init"><option value="warm">Warm, ice free</option><option value="cold">Cold, large ice caps</option><option value="snowball">Snowball</option></select></label>
+    <p class="hint">Forcing changes apply to the running model. The initial state applies on Restart.</p>
+    <h2>Export</h2>
+    <div class="row"><button id="csv">Zonal means (CSV)</button><button id="scsv">Seasonal cycle (CSV)</button><button id="json">Fields (JSON)</button><button id="png">Image (PNG)</button></div>
+  </aside>
+  <section class="panel" id="center">
+    <div class="row wrap">
+      <select id="layer" title="Colour layer"></select>
+      <div class="seg" id="vec"><button data-v="none">No flow</button><button data-v="low" class="on">Surface wind</button><button data-v="up">Jet-level wind</button><button data-v="oc">Ocean currents</button></div>
+      <label class="chk"><input type="checkbox" id="showIce" checked> Ice</label>
+      <label class="chk"><input type="checkbox" id="showCloud"> Clouds</label>
+      <label class="chk" title="Show each model grid cell as a flat block, as the model sees it"><input type="checkbox" id="cells" checked> Grid cells</label>
+      <label class="chk"><input type="checkbox" id="gridl"> Grid lines</label>
+      <div class="seg right" id="proj"><button data-v="0" class="on">Globe</button><button data-v="1">Map</button></div>
+    </div>
+    <div id="view"><canvas id="gl" width="900" height="600"></canvas><div id="probe" class="mono"></div><canvas id="axis" width="150" height="110" title="The planet seen from the side: star to the left, spin axis leaning toward or away from the star as the season dictates, the dot turns once per rotation"></canvas></div>
+    <canvas id="legend" width="900" height="30"></canvas>
+    <div id="stats" class="stats"></div>
+  </section>
+  <aside class="panel" id="right">
+    <div class="row"><h2>Zonal means</h2><span id="avg" class="dim right"></span></div>
+    <div class="chart"><h3>Surface air temperature (°C)</h3><canvas id="cT" width="420" height="170"></canvas></div>
+    <div class="chart"><h3>Zonal wind (m/s): <i class="k1">upper level</i> <i class="k2">lower level</i></h3><canvas id="cU" width="420" height="170"></canvas></div>
+    <div class="chart"><h3>Overturning at mid-level (10⁹ kg/s)</h3><canvas id="cPsi" width="420" height="170"></canvas></div>
+    <div class="chart"><h3>Hovmöller · longitude against time <span class="dim">(zonal anomaly, newest at bottom)</span><br><select id="hovVar" title="Quantity"><option value="psa">PSL · surface pressure anomaly (hPa)</option><option value="precip">PRECT · precipitation (mm/day)</option><option value="ul">UBOT · surface zonal wind (m/s)</option><option value="zed">Z500 eddy · mid-level height (m)</option><option value="om">OMEGA500 · mid-level vertical motion (hPa/day)</option></select> <select id="hovLat" title="Latitude band centre"><option value="0">equator</option><option value="20">20°N</option><option value="-20">20°S</option><option value="40">40°N</option><option value="-40">40°S</option><option value="60">60°N</option><option value="-60">60°S</option></select> <span id="hovRange" class="dim"></span></h3><canvas id="cHov" width="420" height="200"></canvas></div>
+    <p class="hint">Eastward-slanting stripes along the equator are Kelvin waves; westward-slanting stripes at higher latitudes are Rossby waves. Drop a pulse with the Wave brush and watch the response radiate away.</p>
+    <div class="chart"><h3>Latitude–height section <select id="secVar" title="Quantity"><option value="xU">U · zonal wind (m/s)</option><option value="xT">T · temperature (°C)</option><option value="xQ">Q · humidity (g/kg)</option><option value="xPsi">Overturning streamfunction (10⁹ kg/s)</option></select> <span id="secRange" class="dim"></span></h3><canvas id="cSec" width="420" height="200"></canvas></div>
+    <div class="chart"><h3>Water (mm/day): <i class="k1">precipitation</i> <i class="k2">evaporation</i></h3><canvas id="cP" width="420" height="170"></canvas></div>
+    <div class="chart"><h3>Northward heat transport (PW): <i class="k0">total</i> <i class="k1">atmosphere</i> <i class="k2">ocean</i></h3><canvas id="cH" width="420" height="170"></canvas></div>
+    <div class="chart"><h3>Global history: <i class="k1">air temperature (°C)</i> <i class="k2">sea ice (%)</i></h3><canvas id="cS" width="420" height="150"></canvas></div>
+    <p class="hint" id="emNote"></p>
+    <div class="row"><h2>Seasonal cycle</h2><select id="seasVar" class="right" title="Quantity"><option value="zTa">Air temperature (°C)</option><option value="zP">Precipitation (mm/day)</option><option value="zIce">Sea-ice cover (fraction)</option><option value="zSol">Sunlight (W/m²)</option><option value="zU0">Jet-level wind (m/s)</option></select></div>
+    <div class="chart"><h3>Latitude against time of year <span id="seasRange" class="dim"></span></h3><canvas id="cSeas" width="420" height="200"></canvas></div>
+    <div class="chart"><h3>Hemisphere mean air temperature (°C): <i class="k1">north</i> <i class="k2">south</i></h3><canvas id="cSeasL" width="420" height="150"></canvas></div>
+    <p class="hint" id="seasNote">Each column is the latest mean for that twelfth of the year, starting at the northern spring equinox. The white line marks the present date.</p>
+  </aside>
+</main>
+<footer>
+  <p><b>What this is.</b> A coarse general circulation model that runs in your browser: the hydrostatic primitive equations on a 5° latitude–longitude grid with two
+  atmospheric levels (250 and 750 hPa), water vapour with convection and large-scale rain, a soil-moisture bucket, thermodynamic sea ice, and a wind-driven
+  reduced-gravity ocean whose currents carry heat around the continents. Radiation is a grey scheme and the deep overturning ocean is parameterized from the
+  Enderton &amp; Marshall experiments, whose published values appear as diamonds in the charts. It is a teaching and exploration tool, not a validated research model.</p>
+  <p><b>Other planets.</b> Radius, gravity, rotation, orbit, stellar flux and surface pressure rescale the same equations (levels sit at 25% and 75% of the surface pressure).
+  Day and night are resolved for tidally locked planets and when the solar day exceeds two Earth days. Terrain height cools the surface, adds drag and wrings rain from upslope winds,
+  but mountains do not block the flow. Seasons come from the tilt and from the changing distance on an eccentric orbit; the Seasons control can hold the planet at one date for perpetual-season experiments. The radiation and ocean-transport rules were fitted to Earth-like conditions and to a Sun-like star, so results far from Earth are qualitative. Below about -80 °C outgoing heat follows a T⁴ law so that starless worlds settle at a finite temperature; the model does not let the air itself freeze out.</p>
+</footer>
+<script src="model.js"></script>
+<script src="presets.js"></script>
+<script src="masks.js"></script>
+<script src="earthdata.js"></script>
+<script src="terrain.js"></script>
+<script src="em2009.js"></script>
+<script src="gcm-app.js"></script>
+</body>
+</html>
