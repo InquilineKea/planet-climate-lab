@@ -8,7 +8,8 @@
 
   async function createGPUDyn(gcm, device, opts) {
     const PHYS_ON = !!(opts && opts.physics);
-    const CHUNK = 16 * Math.max(1, Math.round(gcm.dyn.nlat / 60)); // steps between hand-backs to the CPU: longer on fine grids, where the read-back costs more
+    const CHUNK0 = 16 * Math.max(1, Math.round(gcm.dyn.nlat / 60)), CHUNK = gcm.diurnal && gcm.solarDay < 2 ? Math.max(4, Math.min(CHUNK0, Math.round(gcm.stepsPerDay / 24))) : CHUNK0; // hourly when a fast day-night cycle is resolved
+    // // steps between hand-backs to the CPU: longer on fine grids, where the read-back costs more
     const d = gcm.dyn, { NL, NQ, nlat, nlon } = d, NB = NL - 1, n = nlat * nlon, nv = (nlat + 1) * nlon;
     const oU = 0, oV = NL * n, oT = oV + NL * nv, oE = oT + NL * n, oQ = oE + n, NS = oQ + NQ * n;
     const gP = 0, gK = NL * n, gW = 2 * NL * n, gZ = 3 * NL * n, NG = gZ + NL * nv;
@@ -602,7 +603,7 @@ ${swCode}
     async function advance(nsteps) {
       const st = gcm.state;
       for (let done = 0; done < nsteps; done += CHUNK) {
-        gp.pre();
+        gp.pre(CHUNK);
         { const r = gp.rot(); if (r.rev !== rotRev) { rotRev = r.rev; C.set(d.fe, cF); C[cOm] = r.om2; device.queue.writeBuffer(bC, 0, C); } } // the spin changed: new Coriolis parameter
         const doRad = BAND && radWait >= gp.rad.every; if (doRad) { gp.rad.pre(); radWait = 0; } radWait += CHUNK;
         if (gp.rev() !== rev) { uploadAll(); rev = gp.rev(); }

@@ -72,6 +72,8 @@
     // background gas of the atmosphere: heat capacity and gas constant (thermodynamics, scale height, wave speeds) and
     // its Rayleigh scattering relative to air. Its own greenhouse absorption is not modelled
     cpAir: 1004, rAir: 287, rayScale: 1,
+    dayNight: false,     // resolve day and night even on a fast rotator (otherwise sunlight is averaged over the day)
+    ClDay: 8e5,          // J m-2 K-1, land heat capacity used with dayNight: the 0.4 m of soil that follows the daily cycle
     nlev: 2,             // number of equal-mass levels (even)
     // banded two-stream radiation (rad.js), multi-level runs only. co2 above stays a multiple of 280 ppm
     radScheme: 'simple', // 'banded': gas-by-gas bands with clouds and aerosols instead of the fitted formulas
@@ -117,6 +119,7 @@
     const PIC0 = Math.pow(0.25, KAP), PIC1 = Math.pow(0.75, KAP);
     const qsat = (T, pp) => { const es = 610.78 * Math.exp(17.27 * (T - 273.15) / (T - 35.85)); return Math.min(0.3, EPS * es / Math.max(pp - (1 - EPS) * es, 1)); };
     p.cExt *= GASC;
+    if (p.dayNight) p.Cl = Math.min(p.Cl, p.ClDay);
     const NL = Math.max(2, 2 * Math.round(p.nlev / 2)), NB = NL - 1, CLASSIC = NL === 2;
     const RE = p.radius, G = p.gravity, PS = p.psurf, MASS = PS / (G * NL), RHO_A = 1.2 * PS / 1e5; // MASS: mass of one level
     const sig = new Float64Array(NL), PI = new Float64Array(NL), PIh = new Float64Array(NL), wLo = new Float64Array(NL), wHi = new Float64Array(NL);
@@ -131,7 +134,7 @@
     let OMEGA = p.locked ? nOrb : 2 * Math.PI / (p.rotDays * 86400), rotNow = p.rotDays, rotRev = 0;
     const OMFAST = rotVaries ? Math.max(Math.abs(OMEGA), Math.abs(2 * Math.PI / (p.rotEnd * 86400))) : Math.abs(OMEGA);
     let solarDay = Math.abs(OMEGA - nOrb) > 1e-12 ? 2 * Math.PI / Math.abs(OMEGA - nOrb) / 86400 : Infinity;
-    let diurnal = p.locked || solarDay > 2; // resolve day and night when the star moves slowly across the sky
+    let diurnal = p.locked || solarDay > 2 || !!p.dayNight, solLead = 0; // solLead: seconds ahead of the clock at which the star is placed (GPU chunks) // resolve day and night when the star moves slowly across the sky
     const NU = p.nu * Math.pow(RE / RE_EARTH, 2) * Math.min(1, 36 / p.nlat);
     const nlat = p.nlat, nlon = p.nlon, n = nlat * nlon, nv = (nlat + 1) * nlon;
     const dphi = Math.PI / nlat, dlam = 2 * Math.PI / nlon;
@@ -506,7 +509,7 @@
       for (let j = 0; j < nlat; j++) fc[j] = 2 * OMEGA * sinc[j];
       for (let j = 0; j <= nlat; j++) fe[j] = 2 * OMEGA * Math.sin(late[j]);
       solarDay = Math.abs(OMEGA - nOrb) > 1e-12 ? 2 * Math.PI / Math.abs(OMEGA - nOrb) / 86400 : Infinity;
-      diurnal = solarDay > 2;
+      diurnal = solarDay > 2 || !!p.dayNight;
     }
     function setSolar() {
       sunLon -= (OMEGA - nOrb) * (time - sunT); sunT = time; // substellar longitude, integrated so that a changing spin does not make it jump
@@ -527,7 +530,7 @@
         return;
       }
       const dec = Math.asin(Math.sin(oblNow * DEG) * Math.sin(Ls)), sd = Math.sin(dec), cd = Math.cos(dec);
-      const lamS = p.locked ? 0 : sunLon;
+      const lamS = p.locked ? 0 : sunLon - (OMEGA - nOrb) * solLead;
       for (let j = 0; j < nlat; j++) {
         let m = 0;
         for (let i = 0; i < nlon; i++) { const cz = sinc[j] * sd + cosc[j] * cd * Math.cos(lamC[i] - lamS), v = cz > 0 ? S * cz : 0; sol2[j * nlon + i] = v; m += v; }
@@ -1252,7 +1255,8 @@
         tauDragOcean: p.tauDragOcean * 86400, tauDragLand: p.tauDragLand * 86400, sponge: !CLASSIC && NL >= 6 ? 1 / (1 + dt / (p.tauSponge * 86400)) : 1, CP, LV, RV
       };
     }
-    function gpuPre() { // before a chunk: daily ocean heat transport, position of the star
+    function gpuPre(m) { // before a chunk of m steps: daily ocean heat transport, position of the star (at the middle of the chunk)
+      solLead = 0.5 * (m || 0) * dt;
       const day = Math.floor(nstep / stepsPerDay);
       if (day !== lastOcDay) { lastOcDay = day; oceanDiffusion(86400); oceanDeep(86400); }
       setSolar();

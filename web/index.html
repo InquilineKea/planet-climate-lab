@@ -87,12 +87,19 @@
       <select id="ocLayers"><option value="1">1: mixed layer only</option><option value="3" selected>3: mixed layer, thermocline, deep</option><option value="6">6 layers</option><option value="10">10 layers</option><option value="16">16 layers</option></select></label>
     <label title="The deep ocean holds so much heat that it needs centuries to settle. This divides the heat capacity of the layers under the mixed layer, so they settle that many times sooner. Their seasonal cycle is exaggerated while it is on; set it back to 1× once the ocean stats stop drifting.">Deep-ocean fast-forward
       <select id="ocAccel"><option value="1" selected>1× (real time)</option><option value="10">10×</option><option value="50">50×</option><option value="200">200×</option></select></label>
+    <label class="chk" title="Off: sunlight is averaged over the day (faster, and enough for climate). On: the Sun crosses the sky, so land warms by day and cools by night. Tidally locked and slowly rotating planets always resolve day and night."><input type="checkbox" id="dayNight"> Day-night cycle (weather runs)</label>
     <label>Seasons
       <select id="season"><option value="">Running through the year</option><option value="0">Held at northern spring equinox</option><option value="0.25">Held at northern summer solstice</option><option value="0.5">Held at northern autumn equinox</option><option value="0.75">Held at northern winter solstice</option></select></label>
     <label>Initial state
       <select id="init"><option value="warm">Warm, ice free</option><option value="cold">Cold, large ice caps</option><option value="snowball">Snowball</option></select></label>
     <p class="hint">Forcing changes apply to the running model. The initial state applies on Restart.</p>
     <h2>Export</h2>
+    <label title="The run pauses itself when it reaches this length. Use Max speed and the 5° grid for long runs.">Run length
+      <select id="runLen"><option value="0" selected>Until paused</option><option value="1">1 year</option><option value="10">10 years</option><option value="30">30 years</option><option value="100">100 years</option><option value="500">500 years</option><option value="1000">1,000 years</option></select></label>
+    <label title="How much of the run the zonal-mean charts and the Zonal means download average over.">Charts average the last
+      <select id="avgWin"><option value="1" selected>year</option><option value="10">10 years</option><option value="30">30 years</option></select></label>
+    <p class="hint" id="recNote">The long-run record keeps every averaging period's global numbers and the zonal means of each decade for the whole run.</p>
+    <div class="row"><button id="rec">Long-run record (CSV)</button><button id="dec">Decade means (JSON)</button></div>
     <div class="row"><button id="csv">Zonal means (CSV)</button><button id="scsv">Seasonal cycle (CSV)</button><button id="json">Fields (JSON)</button><button id="png">Image (PNG)</button></div>
   </aside>
   <section class="panel" id="center">

@@ -352,7 +352,7 @@
   const GASES = { air: [1004, 287, 1], n2: [1040, 296.8, 1.05], co2: [844, 188.9, 2.6], h2: [14300, 4124, 0.23], he: [12000, 3600, 0.2] }; // cp, R (J/kg/K), Rayleigh scattering per molecule relative to air
   function baseParams() {
     const gs = GASES[$('gas').value];
-    return { cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
+    return { dayNight: $('dayNight').checked, cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
       radius: 6.371e6 * +$('radius').value, gravity: 9.81 * +$('gravity').value, rotDays: rotDays(), locked: $('locked').checked, yearDays: yearDays(), ecc: +$('ecc').value, psurf: 1e5 * Math.pow(2, +$('psurf').value), geoFlux: +$('geo').value, peri: +$('peri').value, fixSeason: $('season').value === '' ? null : +$('season').value,
       oblAmp: +$('oblAmp').value, oblPeriodYr: +$('oblPer').value, rotEnd: $('rotRamp').checked && !$('locked').checked ? Math.pow(2, +$('rotEnd').value) * 0.99727 : null, rotRampYr: +$('rotYr').value,
       startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
@@ -416,7 +416,7 @@
   for (const id of ['relief', 'rough']) { $(id + 'O').textContent = fmt[id]($(id).value); $(id).addEventListener('input', () => { $(id + 'O').textContent = fmt[id]($(id).value); }); $(id).addEventListener('change', () => { $('terrSpec').value = ''; if ($('terrain').value !== 'flat') { terrainChanged(); restartSoon(); } }); }
   $('ocDepthO').textContent = fmt.ocDepth($('ocDepth').value); $('ocDepth').addEventListener('input', () => { $('ocDepthO').textContent = fmt.ocDepth($('ocDepth').value); });
   $('ocDepth').addEventListener('change', () => { $('terrSpec').value = ''; if ($('terrain').value !== 'flat' && presetKey === 'custom') terrainChanged(); restartSoon(); });
-  $('bathy').onchange = restartSoon; $('gas').onchange = restartSoon; $('ocAccel').onchange = () => { if (worker) worker.postMessage({ cmd: 'params', params: { ocAccel: +$('ocAccel').value } }); };
+  $('bathy').onchange = restartSoon; $('dayNight').onchange = restartSoon; $('gas').onchange = restartSoon; $('ocAccel').onchange = () => { if (worker) worker.postMessage({ cmd: 'params', params: { ocAccel: +$('ocAccel').value } }); };
   $('terrain').onchange = terrainChanged; $('land').addEventListener('change', terrainChanged);
   $('reseed').onclick = () => { seedNo = 1 + Math.floor(Math.random() * 99999); if ($('terrain').value === 'flat') $('terrain').value = 'continents'; terrainChanged(); };
   $('rotRamp').onchange = restartSoon;
@@ -434,7 +434,7 @@
   const HOVMAX = 220;
   function start() {
     if (worker) worker.terminate();
-    worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; snap = null; lastT = 0; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true;
+    worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; rec = []; decades = []; decAcc = null; snap = null; lastT = 0; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true;
     $('avg').textContent = 'waiting for the first model month'; $('probe').textContent = ''; drawCharts();
     worker.onmessage = (e) => {
       const m = e.data;
@@ -458,9 +458,11 @@
         else if (now - lastT > 1500) { rate = (snap.time - lastModelT) / 86400 / ((now - lastT) / 1000); lastT = now; lastModelT = snap.time; }
         dirty = true;
       } else if (m.type === 'means') {
-        ring.push(m.means); if (ring.length > 12) ring.shift();
+        const perYr = Math.max(1, Math.round(yearDays() / meanDays)), cap = perYr * +$('avgWin').value;
+        ring.push(m.means); while (ring.length > cap) ring.shift();
+        record(m.means, perYr);
         if (snap) { const ph = ((snap.year - 0.5 * meanDays / yearDays()) % 1 + 1) % 1; seas[Math.min(11, Math.floor(ph * 12))] = m.means; }
-        hist.push({ t: snap ? snap.year : hist.length / 12, Ta: m.means.global.Ta, ice: m.means.global.ice * 100 }); if (hist.length > 1200) hist.shift();
+        hist.push({ t: snap ? snap.year : hist.length / 12, Ta: m.means.global.Ta, ice: m.means.global.ice * 100 }); if (hist.length > 2400) { hist = hist.filter((_, i) => i % 2 === 1); }
         average(); drawCharts();
       }
     };
@@ -468,12 +470,31 @@
       geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy, spinYears: 30, paused, gpu: USE_GPU });
     worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[speed]));
   }
+  // long-run record: one row of global numbers per averaging period, and the zonal means of each decade
+  let rec = [], decades = [], decAcc = null;
+  const DKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];
+  function record(m, perYr) {
+    const g = m.global, o = snap && snap.ocean, yr = snap ? snap.year : rec.length / perYr;
+    rec.push([yr, g.Ta, g.ice * 100, g.ASR, g.OLR, g.imbalance, g.albedo, g.P, o ? o.t1 : NaN, o && o.t2 != null ? o.t2 : NaN, o && o.t3 != null ? o.t3 : NaN]);
+    if (rec.length > 20000) rec.splice(0, rec.length - 20000);
+    if (!decAcc) { decAcc = { n: 0, y0: yr - 1 / perYr, s: {} }; for (const k of DKEYS) decAcc.s[k] = new Float64Array(m[k].length); decAcc.Ta = 0; decAcc.ice = 0; }
+    for (const k of DKEYS) for (let j = 0; j < m[k].length; j++) decAcc.s[k][j] += m[k][j];
+    decAcc.n++; decAcc.Ta += g.Ta; decAcc.ice += g.ice * 100;
+    if (decAcc.n >= 10 * perYr) {
+      const d = { year_start: +decAcc.y0.toFixed(2), year_end: +yr.toFixed(2), global_Tair_C: +(decAcc.Ta / decAcc.n).toFixed(3), sea_ice_pct: +(decAcc.ice / decAcc.n).toFixed(3) };
+      for (const k of DKEYS) d[k] = Array.from(decAcc.s[k], v => +(v / decAcc.n).toFixed(4));
+      decades.push(d); if (decades.length > 200) decades.shift(); decAcc = null;
+    }
+    $('recNote').textContent = `Long-run record: ${rec.length} averaging periods (${(rec.length / perYr).toFixed(1)} years), ${decades.length} complete decade${decades.length === 1 ? '' : 's'}.`;
+    const len = +$('runLen').value;
+    if (len && snap && snap.year >= len && !paused) { $('play').click(); $('status').textContent = `Reached ${len} model year${len > 1 ? 's' : ''}: paused. Download the long-run record, or press Run to continue.`; $('runLen').value = '0'; }
+  }
   const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];
   function average() {
     if (!ring.length) { avg = null; return; }
     avg = { lat: ring[0].lat, latE: ring[0].latE, n: ring.length, last: ring[ring.length - 1] };
     for (const k of AKEYS) { const o = new Float64Array(ring[0][k].length); for (const m of ring) for (let j = 0; j < o.length; j++) o[j] += m[k][j] / ring.length; avg[k] = o; }
-    $('avg').textContent = Math.abs(meanDays - 30.4) < 1 ? `mean of last ${ring.length} month${ring.length > 1 ? 's' : ''}` : `mean of last ${ring.length} × ${+meanDays.toFixed(1)} days`;
+    $('avg').textContent = Math.abs(meanDays - 30.4) < 1 ? ring.length > 24 ? `mean of last ${(ring.length / 12).toFixed(1)} years` : `mean of last ${ring.length} month${ring.length > 1 ? 's' : ''}` : `mean of last ${ring.length} × ${+meanDays.toFixed(1)} days`;
   }
 
   // ---- charts ----------------------------------------------------------------------------------
@@ -649,7 +670,7 @@
     for (let j = 0; j < NLAT; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / NLAT) * DEG); for (let i = 0; i < NLON; i++) { const k = j * NLON + i; pw += snap.precip[k] * c; w += c; jet = Math.max(jet, Math.hypot(snap.uu[k], snap.vu[k])); } }
     const st = [[snap.global.Ta.toFixed(1) + ' °C', 'Global mean air temperature'], [(snap.global.ice * 100).toFixed(1) + ' %', 'Sea-ice cover'],
       [(snap.global.imbalance >= 0 ? '+' : '') + snap.global.imbalance.toFixed(1) + ' W/m²', 'Top-of-atmosphere imbalance'], [(pw / w).toFixed(2) + ' mm/d', 'Global precipitation'], [jet.toFixed(0) + ' m/s', 'Strongest jet-level wind']];
-    if (snap.gasF && (Math.abs(snap.gasF.lw) > 0.005 || Math.abs(snap.gasF.alb) > 5e-5 || Math.abs(snap.gasF.atm) > 5e-4)) {
+    if (snap.gasF && (Math.abs(snap.gasF.lw) > 0.05 || Math.abs(snap.gasF.alb) > 3e-4 || Math.abs(snap.gasF.atm) > 2e-3)) {
       const f = snap.gasF, sg = (x, d) => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(d);
       st.push([`${sg(f.lw, 1)} / ${sg(-f.alb * 0.25 * params().S0, 1)} W/m²`, 'Gases and aerosol on a reference column: heat trapped / sunlight absorbed by the planet']);
       st.push([`${sg(f.sfc, 1)} W/m²`, 'Same column: sunlight reaching the surface']);
@@ -693,6 +714,18 @@
     for (const k of ['eke', 'vT', 'eady', 'ue', 've', 'ocUp']) o.fields[k] = Array.from(snap[k], v => +v.toFixed(4));
     download(`climate_${presetKey}_fields.json`, JSON.stringify(o), 'application/json');
   };
+  $('rec').onclick = () => {
+    if (!rec.length) { $('status').textContent = 'The long-run record starts after the first averaging period.'; return; }
+    const rows = ['year,Tair_C,sea_ice_pct,ASR_Wm2,OLR_Wm2,imbalance_Wm2,albedo,precip_mmday,ocean_mixed_layer_C,ocean_upper_C,ocean_deep_C'];
+    for (const r of rec) rows.push(r.map(v => isFinite(v) ? +(+v).toFixed(4) : '').join(','));
+    download(`climate_${presetKey}_record.csv`, rows.join('\n'), 'text/csv');
+  };
+  $('dec').onclick = () => {
+    if (!decades.length) { $('status').textContent = 'Decade means are available after ten model years.'; return; }
+    download(`climate_${presetKey}_decades.json`, JSON.stringify({ preset: presetKey, params: params(), lat: avg ? Array.from(avg.lat) : null, lat_edge: avg ? Array.from(avg.latE) : null,
+      units: { zTa: 'C', zTs: 'C', zIce: 'fraction', zU0: 'm/s (250 hPa)', zU1: 'm/s (750 hPa)', zP: 'mm/day', zE: 'mm/day', zASR: 'W/m2', zOLR: 'W/m2', psi: '1e9 kg/s', HA: 'PW', HO: 'PW', HT: 'PW' }, decades }), 'application/json');
+  };
+  $('avgWin').onchange = () => { average(); drawCharts(); };
   $('png').onclick = () => download(`climate_${presetKey}.png`, cv.toDataURL('image/png'));
 
   // ---- main loop -------------------------------------------------------------------------------

@@ -63,6 +63,13 @@ simplified, resolution is coarse, and runs are short.
   wind-driven drift of the mixed layer, whose divergence is the Ocean upwelling layer); and the
   eddy heat flux and jet-level meridional wind in the Hovmöller chart. The waves themselves are
   not prescribed: they grow from the equator-to-pole temperature contrast in the dynamical core.
+- **Weather and climate runs**: "Day-night cycle" resolves the Sun crossing the sky on fast rotators
+  too (otherwise sunlight is averaged over the day; tidally locked and slow rotators always resolve
+  it). With it on, land uses the heat capacity of the 0.4 m of soil that follows the daily cycle,
+  giving a day-to-night range of about 10 K over land, and the GPU hands back to the CPU every model
+  hour. `tools/daynight.js` measures the range. "Run length" pauses the run after 1 to 1,000 model
+  years; the charts can average the last 1, 10 or 30 years; and the long-run record keeps the
+  global numbers of every averaging period (CSV) and the zonal means of every decade (JSON).
 - **Background gas**: air, N2, CO2, H2 or H2/He. It sets the heat capacity and gas constant used
   throughout (Exner function, lapse rate, terrain blocking, saturation humidity, wave speeds and the
   time step) and the Rayleigh scattering in the banded radiation. The background gas's own
