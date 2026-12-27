@@ -29,7 +29,7 @@
     rhCrit: 0.9,           // relative humidity at which a grid cell starts to rain (multi-level only)
     ascentEff: 0.7,      // fraction of ascending vapour that condenses aloft
     Cd: 1.3e-3, gust: 3, windFrac: 0.8,
-    blRH: 0.82,          // near-surface air is at least this humid relative to the sea surface
+    blRH: 0.77,          // near-surface air is at least this humid relative to the sea surface
     qSurfRatio: 0.5,     // layer-mean q / near-surface q
     radLow: 0.65,        // share of the net radiative cooling taken by the lower level
     swAtm: 0.3,          // fraction of absorbed sunlight absorbed in the atmosphere
@@ -130,7 +130,7 @@
     tStrat: 210,         // K, skin temperature at an outgoing longwave of 240 W m-2
     tauMix: 1,           // days, boundary-layer moisture mixing time over mixDepth
     mixDepth: 0.15,      // in sigma
-    dragTop: 0.6,        // sigma above which there is no surface drag
+    dragTop: 0.8,        // sigma above which there is no surface drag
     dragFac: 0.6,        // bottom-level drag time as a fraction of tauDrag*
     tauSponge: 10,       // days, Rayleigh damping of the top level
     dtLevFac: 0.6,       // time-step factor: the deep internal modes of the multi-level core are faster

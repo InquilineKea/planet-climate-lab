@@ -140,6 +140,15 @@ simplified, resolution is coarse, and runs are short.
   price: the overturning is weaker (about 10 Sv and 1.3 PW on Modern Earth, from 20 Sv and 2.2 PW),
   it still sinks in the subtropics, not near the poles, and the aquaplanet and Pangaea now lose 3 to
   6 W/m2 at their starting temperature, so they settle cooler than before. `tools/ocheat.js` shows where the heat goes.
+- **Surface drag and evaporation**: the surface drag used to reach up to sigma 0.6, so it took the
+  westerly momentum out of the air at 700 to 800 hPa and left easterlies at the surface in the
+  mid-latitudes of both hemispheres. It now stops at sigma 0.8 (`dragTop`). Northern mid-latitude
+  surface westerlies returned (about +1 to +2 m/s zonal mean) and the northern high latitudes went
+  from 5 to 9 C too cold to within 2 C (Simple radiation). The near-surface humidity floor over the
+  sea dropped from 82 to 77% (`blRH`), which raises evaporation: global rain is 2.0 to 2.4 mm/day
+  against 2.7 observed (was 1.6 to 1.7). Not fixed: the Southern Ocean is 4 to 10 C too warm with
+  little sea ice (it absorbs 15 to 20 W/m2 too much sunlight, a cloud bias full models share), the
+  southern surface westerlies are still near zero, and both jets peak near 25 degrees.
 - **Deep currents (overturning)**: with more than one ocean layer, the density of every layer (from
   its temperature) sets the pressure at depth, and currents follow from a balance of pressure
   gradient, Coriolis force and friction (frictional-geostrophic, as in GOLDSTEIN-type models). Only
