@@ -893,9 +893,9 @@
     }
     const oT = new Float64Array(NO), oC = new Float64Array(NO), oQ = new Float64Array(NO), oH = new Float64Array(NO);
     function oceanDeep(dto) {
-      if (!OCN) return;
+      if (!OCN) { ekman(); for (let k = 0; k < n; k++) ocUp[k] = geo[k] === LAND ? 0 : wEk[k] * 86400; return; }
       const Tf = p.Tf, cw = CW / Math.max(1, p.ocAccel), cv = 1 - Math.exp(-dto / (p.ocConvDays * 86400));
-      ekman(); let adv = 0, capSum = 0;
+      let adv = 0, capSum = 0; ekman();
       oC[0] = Co; oH[0] = ML;
       for (let j = 0; j < nlat; j++) {
         const o = j * nlon;
@@ -1151,12 +1151,28 @@
         for (let i = 0; i < nlon; i++) { const k = o + i; zed[k] = (0.5 * (Pa[k] + Pb[k]) - m) / G; zedM[k] += wgt * (zed[k] - zedM[k]); om[k] = -Wm[k] * PS / NL * 864; }
       }
       for (let k = 0; k < n; k++) if (sol2[k] > 5) albShow[k] = 1 - asrF[k] / sol2[k]; // night side keeps its last daytime value
+      // baroclinic waves: jet-level eddy kinetic energy, the heat the eddies carry poleward near the surface, and the Eady
+      // growth rate 0.31 f |dU/dz| / N between the lowest level and the jet level (how fast such waves should grow)
+      const eke = new Float32Array(n), vT = new Float32Array(n), eady = new Float32Array(n), ue = new Float32Array(n), ve = new Float32Array(n), TJ = th[LJ], TB = th[NB];
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon; let mu = 0, mv = 0, ml = 0, mt = 0;
+        for (let i = 0; i < nlon; i++) { mu += uu[o + i]; mv += vu[o + i]; ml += vl[o + i]; mt += TB[o + i]; }
+        mu /= nlon; mv /= nlon; ml /= nlon; mt /= nlon; const sgn = lat[j] >= 0 ? 1 : -1;
+        for (let i = 0; i < nlon; i++) {
+          const k = o + i, a = uu[k] - mu, b = vu[k] - mv; eke[k] = 0.5 * (a * a + b * b);
+          vT[k] = sgn * (vl[k] - ml) * (TB[k] - mt) * PI1;
+          const dz = Math.max(100, (phi[LJ][k] - phi[NB][k]) / G), n2 = Math.max(1e-6, G / (0.5 * (TJ[k] + TB[k])) * (TJ[k] - TB[k]) / dz);
+          eady[k] = 0.31 * Math.abs(fc[j]) * Math.hypot(uu[k] - ul[k], vu[k] - vl[k]) / (Math.sqrt(n2) * dz) * 86400;
+          ue[k] = ekU[k] / ML; ve[k] = ekV[k] / ML; // Ekman drift averaged over the mixed layer, m/s
+        }
+      }
       return {
+        eke, vT, eady, ue, ve, ocUp: f32(ocUp),
         biome: Float32Array.from(biome), alb: f32(albShow),
         zed, zedM: f32(zedM), om,
         time, year: time / yearSec, bad, orb: Object.assign({}, orb), global: { Ta: gT / gW, ice: gI / gW, imbalance: gImb / gW },
         Ts: f32(Ts), Ta: f32(TaC), ul, vl, uu, vu, uc, vc, ice, z, psa, sol: f32(sol2), t500, precip: pr, q: Float32Array.from(q, x => x * 1000),
-        to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, ocUp: OCN ? f32(ocUp) : null, depth: f32(depth), ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(), gasF,
+        to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, depth: f32(depth), ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(), gasF,
         cloud: f32(cloud), soil: Float32Array.from(Wsoil, x => x / p.soilMax)
       };
     }

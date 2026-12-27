@@ -94,6 +94,9 @@
     zed: { name: 'Z500 eddy · Mid-level height minus its zonal mean (waves)', unit: 'm', min: -200, max: 200, cm: 'div', get: s => s.zed },
     zedM: { name: 'Z500 eddy, 10-day mean · Standing waves (mountains, coasts)', unit: 'm', min: -150, max: 150, cm: 'div', get: s => s.zedM },
     om: { name: 'OMEGA500 · Mid-level vertical motion (blue = rising)', unit: 'hPa/day', min: -300, max: 300, cm: 'div', get: s => s.om },
+    eke: { name: 'EKE250 · Storm tracks: jet-level eddy kinetic energy', unit: 'm²/s²', min: 0, max: 400, cm: 'speed', get: s => s.eke },
+    vT: { name: "v'T' · Heat carried poleward by the waves (near surface)", unit: 'K m/s', min: -60, max: 60, cm: 'div', get: s => s.vT },
+    eady: { name: 'Eady growth rate · Where baroclinic waves should grow', unit: '/day', min: 0, max: 1.2, cm: 'speed', get: s => s.eady },
     biome: { name: 'BIOME · Vegetation zones (settle after one model year)', unit: '', min: 0, max: 8, cm: 'biome', land: true, get: s => s.biome },
     alb: { name: 'ALBEDO · Share of sunlight reflected to space', unit: '', min: 0, max: 0.8, cm: 'gray', get: s => s.alb },
     sol: { name: 'SOLIN · Sunlight reaching the planet', unit: 'W/m²', min: 0, max: 1400, cm: 'speed', get: s => s.sol },
@@ -104,7 +107,7 @@
     depth: { name: 'Sea-floor depth', unit: 'm', min: 0, max: 6000, cm: 'vapor', ocean: true, get: s => s.depth },
     to2: { name: 'Thermocline temperature (upper ocean under the mixed layer)', unit: '°C', min: -2, max: 24, cm: 'thermal', ocean: true, get: s => s.to2 },
     to3: { name: 'Bottom-water temperature (at the sea floor)', unit: '°C', min: -2, max: 10, cm: 'thermal', ocean: true, get: s => s.to3 },
-    wup: { name: 'Ocean upwelling (+) and downwelling (−)', unit: 'cm/day', min: -5, max: 5, cm: 'div', ocean: true, get: s => s.ocUp && (s.wup || (s.wup = Float32Array.from(s.ocUp, x => x * 100))) },
+    wup: { name: 'Ocean upwelling (+) and downwelling (−)', unit: 'cm/day', min: -20, max: 20, cm: 'div', ocean: true, get: s => s.ocUp && (s.wup || (s.wup = Float32Array.from(s.ocUp, x => x * 100))) },
     soil: { name: 'SOILW · Soil moisture', unit: 'fraction', min: 0, max: 1, cm: 'soil', land: true, get: s => s.soil },
     geo: { name: 'Geography only', unit: '', min: 0, max: 1, cm: 'gray', get: () => null }
   };
@@ -190,13 +193,13 @@
   function stepParticles() {
     tg.globalCompositeOperation = 'destination-out'; tg.fillStyle = 'rgba(0,0,0,0.07)'; tg.fillRect(0, 0, SW, SH); tg.globalCompositeOperation = 'source-over';
     if (!snap || vec === 'none') return;
-    const U = vec === 'low' ? snap.ul : vec === 'up' ? snap.uu : snap.uc, V = vec === 'low' ? snap.vl : vec === 'up' ? snap.vu : snap.vc;
+    const U = vec === 'low' ? snap.ul : vec === 'up' ? snap.uu : vec === 'ek' ? snap.ue : snap.uc, V = vec === 'low' ? snap.vl : vec === 'up' ? snap.vu : vec === 'ek' ? snap.ve : snap.vc;
     const sc = vec === 'low' ? 0.05 : vec === 'up' ? 0.018 : 2.2;
-    tg.strokeStyle = vec === 'oc' ? 'rgba(190,240,255,0.85)' : 'rgba(255,255,255,0.8)'; tg.lineWidth = 1.3; tg.beginPath();
+    tg.strokeStyle = vec === 'oc' || vec === 'ek' ? 'rgba(190,240,255,0.85)' : 'rgba(255,255,255,0.8)'; tg.lineWidth = 1.3; tg.beginPath();
     for (let i = 0; i < NP; i++) {
       const j = Math.min(NLAT - 1, Math.max(0, Math.floor((py[i] + 90) / 180 * NLAT))), ii = Math.min(NLON - 1, Math.floor((px[i] + 180) / 360 * NLON)), k = j * NLON + ii;
       const u = U[k], v = V[k];
-      if (--page[i] < 0 || (vec === 'oc' && geo[k] === 1) || Math.abs(py[i]) > 88) { seed(i); continue; }
+      if (--page[i] < 0 || ((vec === 'oc' || vec === 'ek') && geo[k] === 1) || Math.abs(py[i]) > 88) { seed(i); continue; }
       const nx = px[i] + u * sc / Math.max(0.15, Math.cos(py[i] * DEG)), ny = py[i] + v * sc;
       const x0 = (px[i] + 180) / 360 * SW, y0 = (90 - py[i]) / 180 * SH, x1 = (nx + 180) / 360 * SW, y1 = (90 - ny) / 180 * SH;
       if (Math.abs(x1 - x0) < 60) { tg.moveTo(x0, y0); tg.lineTo(x1, y1); }
@@ -687,6 +690,7 @@
     if (!snap) return;
     const o = { preset: presetKey, params: params(), year: snap.year, nlat: NLAT, nlon: NLON, order: 'row-major, south to north, 180W to 180E', geo: Array.from(geo), elevation_m: Array.from(elev, v => Math.round(v)), sea_floor_depth_m: Array.from(snap.depth, v => Math.round(v)), ocean_section: snap.ocZ ? { layer_edges_m: snap.ocZ.z.map(v => Math.round(v)), zonal_mean_T_C: Array.from(snap.ocZ.T, v => isFinite(v) ? +v.toFixed(3) : null) } : null, fields: {} };
     for (const k of ['Ts', 'Ta', 't500', 'ul', 'vl', 'uu', 'vu', 'uc', 'vc', 'ice', 'z', 'psa', 'sol', 'precip', 'q', 'cloud', 'soil']) o.fields[k] = Array.from(snap[k], v => +v.toFixed(4));
+    for (const k of ['eke', 'vT', 'eady', 'ue', 've', 'ocUp']) o.fields[k] = Array.from(snap[k], v => +v.toFixed(4));
     download(`climate_${presetKey}_fields.json`, JSON.stringify(o), 'application/json');
   };
   $('png').onclick = () => download(`climate_${presetKey}.png`, cv.toDataURL('image/png'));

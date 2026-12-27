@@ -57,6 +57,12 @@ simplified, resolution is coarse, and runs are short.
   banded code run on one reference column (global-mean profile, 35% low cloud) with and without the
   chosen composition, so in Simple they are the same everywhere and do not depend on the local
   cloud or humidity. A stats tile shows them. CO2 keeps its logarithmic formula in Simple.
+- **Baroclinic-wave and Ekman diagnostics**: layers for jet-level eddy kinetic energy (storm
+  tracks), the heat the eddies carry poleward near the surface (v'T'), and the Eady growth rate
+  0.31 f |dU/dz| / N between the lowest level and the jet level; an "Ekman drift" flow mode (the
+  wind-driven drift of the mixed layer, whose divergence is the Ocean upwelling layer); and the
+  eddy heat flux and jet-level meridional wind in the Hovmöller chart. The waves themselves are
+  not prescribed: they grow from the equator-to-pole temperature contrast in the dynamical core.
 - **Background gas**: air, N2, CO2, H2 or H2/He. It sets the heat capacity and gas constant used
   throughout (Exner function, lapse rate, terrain blocking, saturation humidity, wave speeds and the
   time step) and the Rayleigh scattering in the banded radiation. The background gas's own
