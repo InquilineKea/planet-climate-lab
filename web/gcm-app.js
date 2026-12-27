@@ -196,13 +196,14 @@
   function stepParticles() {
     tg.globalCompositeOperation = 'destination-out'; tg.fillStyle = 'rgba(0,0,0,0.07)'; tg.fillRect(0, 0, SW, SH); tg.globalCompositeOperation = 'source-over';
     if (!snap || vec === 'none') return;
-    const U = vec === 'low' ? snap.ul : vec === 'up' ? snap.uu : vec === 'ek' ? snap.ue : snap.uc, V = vec === 'low' ? snap.vl : vec === 'up' ? snap.vu : vec === 'ek' ? snap.ve : snap.vc;
-    const sc = vec === 'low' ? 0.05 : vec === 'up' ? 0.018 : 2.2;
-    tg.strokeStyle = vec === 'oc' || vec === 'ek' ? 'rgba(190,240,255,0.85)' : 'rgba(255,255,255,0.8)'; tg.lineWidth = 1.3; tg.beginPath();
+    if (vec === 'deep' && !snap.ud) return;
+    const U = vec === 'low' ? snap.ul : vec === 'up' ? snap.uu : vec === 'ek' ? snap.ue : vec === 'deep' ? snap.ud : snap.uc, V = vec === 'low' ? snap.vl : vec === 'up' ? snap.vu : vec === 'ek' ? snap.ve : vec === 'deep' ? snap.vd : snap.vc;
+    const sc = vec === 'low' ? 0.05 : vec === 'up' ? 0.018 : vec === 'deep' ? 60 : 2.2;
+    tg.strokeStyle = vec === 'oc' || vec === 'ek' || vec === 'deep' ? 'rgba(190,240,255,0.85)' : 'rgba(255,255,255,0.8)'; tg.lineWidth = 1.3; tg.beginPath();
     for (let i = 0; i < NP; i++) {
       const j = Math.min(NLAT - 1, Math.max(0, Math.floor((py[i] + 90) / 180 * NLAT))), ii = Math.min(NLON - 1, Math.floor((px[i] + 180) / 360 * NLON)), k = j * NLON + ii;
       const u = U[k], v = V[k];
-      if (--page[i] < 0 || ((vec === 'oc' || vec === 'ek') && geo[k] === 1) || Math.abs(py[i]) > 88) { seed(i); continue; }
+      if (--page[i] < 0 || ((vec === 'oc' || vec === 'ek' || vec === 'deep') && geo[k] === 1) || Math.abs(py[i]) > 88) { seed(i); continue; }
       const nx = px[i] + u * sc / Math.max(0.15, Math.cos(py[i] * DEG)), ny = py[i] + v * sc;
       const x0 = (px[i] + 180) / 360 * SW, y0 = (90 - py[i]) / 180 * SH, x1 = (nx + 180) / 360 * SW, y1 = (90 - ny) / 180 * SH;
       if (Math.abs(x1 - x0) < 60) { tg.moveTo(x0, y0); tg.lineTo(x1, y1); }
@@ -355,7 +356,7 @@
   const GASES = { air: [1004, 287, 1], n2: [1040, 296.8, 1.05], co2: [844, 188.9, 2.6], h2: [14300, 4124, 0.23], he: [12000, 3600, 0.2] }; // cp, R (J/kg/K), Rayleigh scattering per molecule relative to air
   function baseParams() {
     const gs = GASES[$('gas').value];
-    return { dayNight: $('dayNight').checked, cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
+    return { dayNight: $('dayNight').checked, cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocMoc: +$('ocMoc').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
       radius: 6.371e6 * +$('radius').value, gravity: 9.81 * +$('gravity').value, rotDays: rotDays(), locked: $('locked').checked, yearDays: yearDays(), ecc: +$('ecc').value, psurf: 1e5 * Math.pow(2, +$('psurf').value), geoFlux: +$('geo').value, peri: +$('peri').value, fixSeason: $('season').value === '' ? null : +$('season').value,
       oblAmp: +$('oblAmp').value, oblPeriodYr: +$('oblPer').value, rotEnd: $('rotRamp').checked && !$('locked').checked ? Math.pow(2, +$('rotEnd').value) * 0.99727 : null, rotRampYr: +$('rotYr').value,
       startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
@@ -375,7 +376,7 @@
   }
   let restartTimer = 0;
   const restartSoon = () => { clearTimeout(restartTimer); restartTimer = setTimeout(start, 500); };
-  $('rad').onchange = () => { radNote(); restartSoon(); }; $('aer').onchange = restartSoon; $('ocLayers').onchange = restartSoon; radNote();
+  $('rad').onchange = () => { radNote(); restartSoon(); }; $('aer').onchange = restartSoon; $('ocLayers').onchange = restartSoon; $('ocMoc').onchange = restartSoon; radNote();
   $('star').onchange = () => { starNote(); restartSoon(); }; $('veg').onchange = restartSoon; starNote();
   function setPlanet(pl) {
     const P = Object.assign({}, TR.EARTH, pl);
@@ -588,6 +589,18 @@
     const key = $('secVar').value, c = $('cSec'), g = c.getContext('2d'), W = c.width, H = c.height, ml = 38, mr = 8, mt = 6, mb = 18, pw = W - ml - mr, ph = H - mt - mb;
     g.clearRect(0, 0, W, H); g.fillStyle = '#0b131d'; g.fillRect(ml, mt, pw, ph);
     g.font = '10.5px system-ui'; g.fillStyle = '#8696aa';
+    if (key === 'xMoc') { // overturning of the ocean: northward flow above each depth, summed around the globe
+      const oz = snap && snap.ocZ, a = oz && oz.psi;
+      if (!a) { $('secRange').textContent = ''; g.textAlign = 'center'; g.fillText('needs deep currents and more than one ocean layer', ml + pw / 2, mt + ph / 2); return; }
+      const zb = oz.z[oz.layers], yz = (z) => mt + ph * Math.sqrt(z / zb), ne = NLAT - 1; let hi = 1e-9;
+      for (const v of a) if (Math.abs(v) > hi) hi = Math.abs(v);
+      $('secRange').textContent = `(±${+hi.toFixed(1)}; red: northward near the surface, southward at depth)`;
+      for (let l = 0; l < oz.layers - 1; l++) { const y0 = yz(0.5 * (oz.z[l] + oz.z[l + 1])), y1 = yz(0.5 * (oz.z[l + 1] + oz.z[l + 2])); for (let j = 0; j < ne; j++) { g.fillStyle = ramp('div', 0.5 + 0.5 * a[l * ne + j] / hi); g.fillRect(ml + (j + 0.5) * pw / NLAT, y0, pw / NLAT + 0.6, y1 - y0 + 0.6); } }
+      g.fillStyle = '#8696aa'; g.textAlign = 'right';
+      for (const z of [0, 100, 500, 1000, 2000, 4000, 8000]) if (z <= zb) g.fillText(z + (z === 0 ? ' m' : ''), ml - 4, yz(z) + (z === 0 ? 8 : 3));
+      g.textAlign = 'center'; for (let v = -60; v <= 60; v += 30) g.fillText(v === 0 ? 'Eq' : Math.abs(v) + (v < 0 ? '°S' : '°N'), ml + (v + 90) / 180 * pw, H - 5);
+      return;
+    }
     if (key === 'xOc') { // zonal-mean ocean temperature of the latest state; depth axis stretched near the surface
       const oz = snap && snap.ocZ;
       if (!oz) { $('secRange').textContent = ''; g.textAlign = 'center'; g.fillText('needs more than one ocean layer', ml + pw / 2, mt + ph / 2); return; }
@@ -696,6 +709,10 @@
       if (sc.jet) st.push([`${sc.jet.nh.speed.toFixed(0)} m/s at ${Math.abs(sc.jet.nh.lat).toFixed(0)}°N, ${sc.jet.sh.speed.toFixed(0)} at ${Math.abs(sc.jet.sh.lat).toFixed(0)}°S`, `Jet (observed ${sc.jet.nhObs.speed.toFixed(0)} m/s at ${Math.abs(sc.jet.nhObs.lat).toFixed(0)}°N, ${sc.jet.shObs.speed.toFixed(0)} at ${Math.abs(sc.jet.shObs.lat).toFixed(0)}°S)`]);
     }
     if (snap.fix && Math.abs(snap.fix.rate) > 0.005) st.push([`${snap.fix.rate >= 0 ? '+' : '−'}${Math.abs(snap.fix.rate).toFixed(1)} W/m²`, 'Energy fixer: heating that cancels what the numerics create or lose']);
+    if (snap.ocZ && snap.ocZ.psi) {
+      let hi = 0, lo = 0; for (const v of snap.ocZ.psi) { if (v > hi) hi = v; if (v < lo) lo = v; }
+      st.push([`${hi.toFixed(0)} / ${(-lo).toFixed(0)} Sv`, 'Ocean overturning: strongest cell turning northward / southward at the surface']);
+    }
     if (snap.ocean && snap.ocean.layers > 1) {
       const o = snap.ocean, d = o.t3 != null;
       st.push([`${o.t1.toFixed(1)} / ${o.t2.toFixed(1)}${d ? ' / ' + o.t3.toFixed(1) : ''} °C`, `Ocean: mixed layer / ${d ? `to ${Math.round(o.thermoZ)} m / below` : 'below'}`]);

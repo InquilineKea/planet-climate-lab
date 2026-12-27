@@ -82,6 +82,18 @@ simplified, resolution is coarse, and runs are short.
   removes it as uniform heating of the air, on CPU and GPU. With it the stored energy follows the
   radiation to within 0.1 W/m2 over 60 days. `energyFix: 0` turns it off; `tools/leak.js` shows
   which part of the time step the energy comes from, and `web/gpu-energy-test.html` checks the GPU.
+- **Deep currents (overturning)**: with more than one ocean layer, the density of every layer (from
+  its temperature) sets the pressure at depth, and currents follow from a balance of pressure
+  gradient, Coriolis force and friction (frictional-geostrophic, as in GOLDSTEIN-type models). Only
+  the depth-varying part is kept, so each column exchanges equal volumes sideways, the vertical flow
+  follows from continuity, and heat is conserved to round-off. The currents carry heat through all
+  layers including the mixed layer; with them on, the parameterised mixed-layer heat transport is
+  halved (`ocMocOht`). `ocMoc` (default 0.3) scales their strength and was set so Modern Earth's
+  overturning is about 20 Sv and its ocean heat transport about 2.5 PW. Views: flow mode "Deep
+  currents", section "Ocean overturning against depth", and a stats tile. There is no salinity yet,
+  so the overturning is symmetric about the equator (no Atlantic-style cross-equatorial cell), there
+  is no depth-mean (barotropic) flow, and the currents are switched off while the deep-ocean
+  fast-forward is above 1x (they run away near the equator there). `tools/moc.js` checks them.
 - **Score against observations** (Modern Earth only): the stats tiles show the bias, RMS error and
   pattern correlation of annual-mean surface air temperature and precipitation, sea-ice extent by
   hemisphere and the jets, against 1991-2020 climatologies (NCEP/NCAR Reanalysis 1 temperature and

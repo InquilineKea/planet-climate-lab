@@ -41,6 +41,9 @@
     shelfKm: 500,        // km, distance over which the generated sea floor drops from the coast to the abyss
     ocKv: 1e-5,          // vertical diffusivity, m2 s-1
     ocKhTop: 1000, ocKhDeep: 500, // lateral mixing just under the mixed layer and in the deepest layer, m2 s-1
+    ocMoc: 0.3,          // strength of the density-driven currents through all ocean layers (overturning circulation); 0 leaves only the mixed layer moving
+    ocMocOht: 0.5,       // with those currents on, the parameterised mixed-layer heat transport (oht) is scaled by this
+    ocMocFric: 1 / (3 * 86400), ocMocRelax: 0.3, ocMocMax: 0.2, // their friction (s-1), daily relaxation toward balance, and speed limit (m s-1)
     ocAccel: 1,          // fast-forward for the layers under the mixed layer: their heat capacity is divided by this
     ocConvDays: 5,       // time for sinking cold water to mix two layers
     ocWScale: 721.35,    // m, depth over which the up/downwelling fades below the mixed layer (half at 500 m)
@@ -864,7 +867,7 @@
     }
     const acc = newAcc();
     function oceanDiffusion(dto) {
-      const Do = ebmGeom.Do;
+      const Do = ebmGeom.Do, ohtF = p.oht * (OCN && p.ocMoc > 0 && !(p.ocAccel > 1) ? p.ocMocOht : 1);
       for (let i = 0; i < nlon; i++) {
         let any = false;
         for (let j = 0; j < nlat; j++) {
@@ -873,7 +876,7 @@
           colT[j] = colO[j];
         }
         if (!any) continue;
-        for (let j = 0; j < nlat - 1; j++) cE[j] = (geo[j * nlon + i] !== LAND && geo[(j + 1) * nlon + i] !== LAND) ? p.oht * Do[j] * cosE[j] / dphi : 0;
+        for (let j = 0; j < nlat - 1; j++) cE[j] = (geo[j * nlon + i] !== LAND && geo[(j + 1) * nlon + i] !== LAND) ? ohtF * Do[j] * cosE[j] / dphi : 0;
         tridiag(colT, cE, capc, dto);
         for (let j = 0; j < nlat; j++) if (capc[j] < 1e29) E[j * nlon + i] += Co * (colT[j] - colO[j]);
         for (let j = 0; j < nlat - 1; j++) acc.HO[j] -= Hscale * cE[j] * (colT[j + 1] - colT[j]) * dto;
@@ -966,6 +969,121 @@
       }
       if (capSum > 0) { const d = adv / capSum, T = To[0]; for (let k = 0; k < n; k++) if (nz[k]) T[k] -= d; }
       for (let l = 0; l < NLO; l++) lateral(To[l], hL[l], khL[l], dto, cw);
+      // the deep-ocean fast-forward sharpens the density contrasts of the lower layers until these currents run away near the equator, so they rest while it is on
+      if (MOC) { if (p.ocAccel > 1) { mocPsi.fill(0); oUd.fill(0); oVd.fill(0); for (let l = 0; l < NO; l++) { oUf[l].fill(0); oVf[l].fill(0); } } else oceanOverturn(dto); }
+    }
+
+    // ---- currents under the surface: density-driven overturning --------------------------------
+    // Once a day the density of every layer (from its temperature) gives the pressure at depth; currents follow from
+    // a balance of pressure gradient, Coriolis force and friction. Only the part that varies with depth is kept, so
+    // every water column exchanges equal volumes in and out sideways and the vertical flow follows from continuity
+    // (it vanishes at the surface and at the sea floor). The currents then carry heat through all layers, the mixed
+    // layer included; the wind-driven currents of the mixed layer are separate (oceanStep).
+    const MOC = OCN && p.ocMoc > 0;
+    const f32n = () => new Float32Array(n), mkO = (f) => MOC ? Array.from({ length: NO }, f) : null;
+    const oPm = mkO(F), oGx = mkO(f32n), oGy = mkO(f32n), oUf = mkO(f32n), oVf = mkO(f32n), oFU = mkO(F), oFV = mkO(F), oTn = mkO(F);
+    const mocPsi = MOC ? new Float32Array(NLO * (nlat - 1)) : null, oW = new Float64Array(NO + 1), oUd = F(), oVd = F();
+    let deepL = 1;
+    const oRho = (T) => -(0.0735 + 0.00469 * T) * T; // kg m-3 relative to water at 0 °C (salinity 35)
+    const oThk = (l, k) => l === 0 ? (geo[k] === OCEAN ? ML : 0) : hL[l - 1][k];
+    function oceanOverturn(dto) {
+      const Tf = p.Tf, cw = CW / Math.max(1, p.ocAccel), r = p.ocMocFric, rel = p.ocMocRelax, vmax = p.ocMocMax, dy = RE * dphi;
+      for (let k = 0; k < n; k++) { // pressure at the middle of every layer (nominal thicknesses)
+        if (geo[k] !== OCEAN) continue;
+        const t0 = Tf + Math.max(E[k], 0) / Co; let pr = oRho(t0), ph = ML; oTn[0][k] = t0; oPm[0][k] = 0.5 * G * pr * ph;
+        for (let l = 1; l <= nz[k]; l++) { const t = To[l - 1][k], rr = oRho(t); oTn[l][k] = t; oPm[l][k] = oPm[l - 1][k] + 0.5 * G * (pr * ph + rr * Hn[l - 1]); pr = rr; ph = Hn[l - 1]; }
+      }
+      for (let l = 0; l < NO; l++) { // pressure gradient on the cell faces that are open in this layer
+        const P = oPm[l], gx = oGx[l], gy = oGy[l];
+        for (let j = 0; j < nlat; j++) {
+          const o = j * nlon, rx = 1 / (RE * Math.max(cosc[j], 0.2) * dlam);
+          for (let i = 0; i < nlon; i++) {
+            const k = o + i, kw = o + (i === 0 ? nlon - 1 : i - 1), h = oThk(l, k);
+            gx[k] = h > 0 && oThk(l, kw) > 0 ? (P[k] - P[kw]) * rx : NaN;
+            gy[k] = j > 0 && h > 0 && oThk(l, k - nlon) > 0 ? (P[k] - P[k - nlon]) / dy : NaN;
+          }
+        }
+      }
+      const av = (a, b, c, d) => { let s = 0, m = 0; if (a === a) { s += a; m++; } if (b === b) { s += b; m++; } if (c === c) { s += c; m++; } if (d === d) { s += d; m++; } return m ? s / m : 0; };
+      for (let l = 0; l < NO; l++) { // frictional-geostrophic currents, relaxed toward the new balance
+        const gx = oGx[l], gy = oGy[l], U = oUf[l], V = oVf[l];
+        for (let j = 0; j < nlat; j++) {
+          // near the equator friction alone balances the pressure gradient; it is raised there so that the daily step stays stable on this grid
+          const o = j * nlon, f = fc[j], ff = fe[j], rg = 32 * dto / (dy * dy), ru = Math.max(r, rg * Math.exp(-((lat[j] / (15 * DEG)) ** 2))), rv = Math.max(r, rg * Math.exp(-((late[j] / (15 * DEG)) ** 2)));
+          const du = 1 / (RHO_W * (ru * ru + f * f)), dv = 1 / (RHO_W * (rv * rv + ff * ff));
+          const cu = Math.min(vmax, 0.15 * RE * cosc[j] * dlam / dto), cv = Math.min(vmax, 0.15 * dy / dto);
+          for (let i = 0; i < nlon; i++) {
+            const k = o + i, kw = o + (i === 0 ? nlon - 1 : i - 1), ke = o + (i + 1 === nlon ? 0 : i + 1);
+            if (gx[k] === gx[k]) {
+              let u = (-ru * gx[k] - f * av(gy[k], gy[kw], j < nlat - 1 ? gy[k + nlon] : NaN, j < nlat - 1 ? gy[kw + nlon] : NaN)) * du;
+              u *= p.ocMoc; u = u > cu ? cu : u < -cu ? -cu : u; U[k] += rel * (u - U[k]);
+            } else U[k] = 0;
+            if (gy[k] === gy[k]) {
+              let w = (-rv * gy[k] + ff * av(gx[k], gx[ke], gx[k - nlon], gx[ke - nlon])) * dv;
+              w *= p.ocMoc; w = w > cv ? cv : w < -cv ? -cv : w; V[k] += rel * (w - V[k]);
+            } else V[k] = 0;
+          }
+        }
+      }
+      // volume fluxes (m3 s-1) with the depth mean taken out on every face
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon, dxe = RE * cose[j] * dlam;
+        for (let i = 0; i < nlon; i++) {
+          const k = o + i, kw = o + (i === 0 ? nlon - 1 : i - 1);
+          for (let pass = 0; pass < 2; pass++) {
+            const vel = pass ? oVf : oUf, out = pass ? oFV : oFU, k2 = pass ? k - nlon : kw, len = pass ? dxe : dy; let s = 0, hs = 0, m = 0;
+            if (pass && j === 0) { for (let l = 0; l < NO; l++) out[l][k] = 0; continue; }
+            for (let l = 0; l < NO; l++) { const h = Math.min(oThk(l, k), oThk(l, k2)); oW[l] = h; if (h > 0) { s += h * vel[l][k]; hs += h; m++; } }
+            const mean = m > 1 ? s / hs : 0;
+            for (let l = 0; l < NO; l++) out[l][k] = m > 1 && oW[l] > 0 ? (vel[l][k] - mean) * oW[l] * len : 0;
+          }
+        }
+      }
+      // overturning streamfunction: northward flow above each layer interface, Sv; currents near 2 km depth for display
+      for (let l = 0, zl = 1; l < NLO; l++) { if (zMid[l] <= 2000) zl = l + 1; deepL = zl; }
+      for (let j = 1; j < nlat; j++) { let s = 0; for (let l = 0; l < NLO; l++) { const V = oFV[l]; for (let i = 0; i < nlon; i++) s += V[j * nlon + i]; mocPsi[l * (nlat - 1) + j - 1] = s / 1e6; } }
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i, ke = j * nlon + (i + 1 === nlon ? 0 : i + 1), l = Math.min(deepL, nz[k]), h = oThk(l, k);
+        if (!(h > 0) || l === 0) { oUd[k] = oVd[k] = 0; continue; }
+        oUd[k] = 0.5 * (oFU[l][k] + oFU[l][ke]) / (h * dy); oVd[k] = 0.5 * (oFV[l][k] + (j < nlat - 1 ? oFV[l][k + nlon] : 0)) / (h * RE * cosc[j] * dlam);
+      }
+      // largest share of a cell replaced in one day decides the number of sub-steps
+      let mx = 0;
+      const oIn = (k, j, ke, nk, fn) => { // calls fn(l, flux in, source layer, source cell) for every oIn of column k
+        oW[nk + 1] = 0;
+        for (let l = nk; l >= 0; l--) oW[l] = oW[l + 1] + oFU[l][k] - oFU[l][ke] + oFV[l][k] - (j < nlat - 1 ? oFV[l][k + nlon] : 0); // upward flux through the top of layer l
+        for (let l = 0; l <= nk; l++) {
+          const a = oFU[l][k], b = -oFU[l][ke], c = oFV[l][k], d = j < nlat - 1 ? -oFV[l][k + nlon] : 0;
+          if (a > 0) fn(l, a, l, k === j * nlon ? k + nlon - 1 : k - 1); if (b > 0) fn(l, b, l, ke); if (c > 0) fn(l, c, l, k - nlon); if (d > 0) fn(l, d, l, k + nlon);
+          if (l < nk && oW[l + 1] > 0) fn(l, oW[l + 1], l + 1, k); if (l > 0 && oW[l] < 0) fn(l, -oW[l], l - 1, k);
+        }
+      };
+      const oFin = new Float64Array(NO);
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i; if (geo[k] !== OCEAN) continue;
+        const nk = nz[k], A = RE * RE * cosc[j] * dlam * dphi; oFin.fill(0);
+        oIn(k, j, j * nlon + (i + 1 === nlon ? 0 : i + 1), nk, (l, f) => { oFin[l] += f; });
+        for (let l = 0; l <= nk; l++) { const x = oFin[l] * dto / (A * oThk(l, k)); if (x > mx) mx = x; }
+      }
+      const ns = Math.min(8, Math.max(1, Math.ceil(mx / 0.4))), sc = mx / ns > 0.8 ? 0.8 * ns / mx : 1, dts = sc * dto / ns;
+      let dH = 0, cap = 0;
+      for (let s = 0; s < ns; s++) {
+        if (s > 0) for (let k = 0; k < n; k++) { if (geo[k] !== OCEAN) continue; oTn[0][k] = Tf + Math.max(E[k], 0) / Co; for (let l = 1; l <= nz[k]; l++) oTn[l][k] = To[l - 1][k]; }
+        for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+          const k = j * nlon + i; if (geo[k] !== OCEAN) continue;
+          const nk = nz[k], A = RE * RE * cosc[j] * dlam * dphi; oFin.fill(0);
+          oIn(k, j, j * nlon + (i + 1 === nlon ? 0 : i + 1), nk, (l, f, ls, ks) => { oFin[l] += f * (oTn[ls][ks] - oTn[l][k]); });
+          const d0 = oFin[0] * dts / (A * ML); E[k] += Co * d0; dH += cosc[j] * Co * d0;
+          for (let l = 1; l <= nk; l++) { const h = hL[l - 1][k], d = oFin[l] * dts / (A * h); To[l - 1][k] += d; dH += cosc[j] * cw * h * d; if (s === 0) cap += cosc[j] * cw * h; }
+        }
+        for (let j = 1; j < nlat; j++) { // northward heat carried, for the transport diagnostics
+          let q = 0; for (let l = 0; l < NO; l++) { const V = oFV[l], T = oTn[l]; for (let i = 0; i < nlon; i++) { const k = j * nlon + i, f = V[k]; if (f !== 0) q += f * (f > 0 ? T[k - nlon] : T[k]); } }
+          acc.HO[j - 1] += CW * q * dts;
+        }
+      }
+      // with the deep-ocean fast-forward the layers differ in heat capacity and the exchange with the mixed layer no
+      // longer cancels exactly: the remainder is taken evenly from the lower layers
+      if (cap > 0 && dH !== 0) { const d = dH / cap; for (let l = 0; l < NLO; l++) { const T = To[l], h = hL[l]; for (let k = 0; k < n; k++) if (h[k] > 0) T[k] -= d; } }
     }
     // wind-driven currents: linear reduced-gravity shallow water, forward-backward
     const wetU = new Uint8Array(n), wetV = new Uint8Array(nv);
@@ -1245,7 +1363,7 @@
         }
       }
       return {
-        eke, vT, eady, ue, ve, ocUp: f32(ocUp),
+        eke, vT, eady, ue, ve, ocUp: f32(ocUp), ud: MOC ? f32(oUd) : null, vd: MOC ? f32(oVd) : null,
         biome: Float32Array.from(biome), alb: f32(albShow),
         zed, zedM: f32(zedM), om,
         time, year: time / yearSec, bad, orb: Object.assign({}, orb), global: { Ta: gT / gW, ice: gI / gW, imbalance: gImb / gW },
@@ -1267,7 +1385,7 @@
         for (let i = 0; i < nlon; i++) { const k = j * nlon + i; if (geo[k] === LAND) continue; if (l === 0) { s += p.Tf + Math.max(E[k], 0) / Co; w++; } else if (l <= nz[k]) { s += hL[l - 1][k] * To[l - 1][k]; w += hL[l - 1][k]; } }
         if (w > 0) T[l * nlat + j] = s / w;
       }
-      return { T, z: [0, ...zTop], layers: NO };
+      return { T, z: [0, ...zTop], layers: NO, psi: MOC ? Float32Array.from(mocPsi) : null };
     }
     // area means over the ocean: layer temperatures (°C, volume-weighted), mean depth, and heat content relative to freezing (J per m2 of ocean)
     function oceanMeans() {
