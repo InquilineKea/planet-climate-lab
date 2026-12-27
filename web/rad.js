@@ -28,11 +28,15 @@
     volcanic: { name: 'Volcanic stratospheric sulfate', om: 0.999, g: 0.72, ang: 1.0, top: 0, bot: 0.2 },
     tholin: { name: 'Organic haze (Titan-like, high)', om: 0.85, g: 0.65, ang: 2.0, top: 0, bot: 0.35 }
   };
-  function create(C, NL) {
-    const NLW = C.lw.length, NSW = C.sw.length, A = () => new Float64Array(NL), A1 = () => new Float64Array(NL + 1);
-    // Planck band fractions, tabulated every kelvin from 60 K to 460 K
-    const T0 = 60, NT = 401, PT = new Float64Array(NT * NLW);
+  // Planck band fractions, tabulated every kelvin from 60 K to 460 K
+  const T0 = 60, NT = 401;
+  function planckTable(C) {
+    const NLW = C.lw.length, PT = new Float64Array(NT * NLW);
     for (let i = 0; i < NT; i++) { let s = 0; for (let b = 0; b < NLW; b++) { const v = fracAbove(1.4387769 * C.lwEdges[b] / (T0 + i)) - fracAbove(1.4387769 * C.lwEdges[b + 1] / (T0 + i)); PT[i * NLW + b] = v; s += v; } for (let b = 0; b < NLW; b++) PT[i * NLW + b] /= s; }
+    return PT;
+  }
+  function create(C, NL) {
+    const NLW = C.lw.length, NSW = C.sw.length, A = () => new Float64Array(NL), A1 = () => new Float64Array(NL + 1), PT = planckTable(C);
     const U = [A(), A(), A(), A(), A()], pr = A(), cont = A(), tcl = A(), Ti = A1(), base = A(), maj = A();
     const pfl = new Float64Array(NL * NLW), pfi = new Float64Array((NL + 1) * NLW), pfs = new Float64Array(NLW);
     const tt = A(), src = A(), srd = A();
@@ -126,6 +130,6 @@
     }
     return { column, out };
   }
-  const Rad = { create, starBands, o3Layer, AEROSOLS, LIQ, ICE, cfPow: 1 };
+  const Rad = { create, planckTable, T0, NT, SWLAM, MW, starBands, o3Layer, AEROSOLS, LIQ, ICE, cfPow: 1 };
   if (typeof module !== 'undefined' && module.exports) module.exports = Rad; else root.Rad = Rad;
 })(typeof self !== 'undefined' ? self : this);

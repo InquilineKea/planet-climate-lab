@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Planet Climate Lab · banded radiation, GPU against CPU</title>
+<style>body{font:14px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;background:#0d1117;color:#d6dde6}pre{white-space:pre-wrap}</style>
+<h1>Banded radiation: GPU against CPU</h1>
+<p>Spins the model up on the CPU, then runs one radiation call on the same state on both and compares every column. Query: <code>?nlev=8&amp;days=3&amp;run=30&amp;aer=sulfate&amp;tau=0.3&amp;world=aqua</code></p>
+<pre id="log"></pre>
+<script src="model.js"></script><script src="presets.js"></script><script src="terrain.js"></script><script src="rad-coef.js"></script><script src="rad.js"></script><script src="gcm.js"></script><script src="gpu-dyn.js"></script>
+<script>
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; console.log(s); };
+window.result = null;
+(async () => {
+  try {
+    const q = new URLSearchParams(location.search), nlev = +(q.get('nlev') || 8), days = +(q.get('days') || 3), run = +(q.get('run') || 0), nlat = +(q.get('nlat') || 36), nlon = nlat * 2;
+    const a = await navigator.gpu.requestAdapter(); if (!a) throw new Error('no WebGPU adapter');
+    const dev = await a.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: a.limits.maxStorageBufferBindingSize, maxBufferSize: a.limits.maxBufferSize } });
+    dev.addEventListener('uncapturederror', (e) => log('GPU error: ' + e.error.message));
+    log('Adapter: ' + [a.info.vendor, a.info.architecture, a.info.description].filter(Boolean).join(' '));
+    const geo = ClimatePresets.IDEALIZED[q.get('world') || 'aqua'].make(nlat, nlon), e = ClimateModel.createModel({}, geo);
+    for (let y = 0; y < 40; y++) e.stepYear();
+    const P = { nlev, nlat, nlon, radScheme: 'banded', aerType: q.get('aer') || 'none', aerTau: +(q.get('tau') || 0), starTeff: +(q.get('teff') || 5772), co2: +(q.get('co2') || 1) };
+    const g = ClimateGCM.createGCM(P, geo, e.state()), n = nlat * nlon, NL = nlev;
+    let t0 = performance.now(); g.step(days * g.stepsPerDay); const cpuMs = (performance.now() - t0) / days;
+    const drv = await GPUDyn.createGPUDyn(g, dev, { physics: true }); if (!drv.band) throw new Error('banded radiation is not active on the GPU');
+    const c = g.gpu.rad.cpu, sf = g.gpu.sfc; c.step();
+    const o = await drv.radDiag(), R = {};
+    const cmp = (name, gpuArr, off, cpuArr) => { let m = 0, s = 0, ref = 0; for (let k = 0; k < n; k++) { const d = Math.abs(gpuArr[off + k] - cpuArr[k]); if (!(d <= m)) m = d; s += d; ref += Math.abs(cpuArr[k]); } R[name] = { max: m, mean: s / n, ref: ref / n }; };
+    cmp('olr', o.sf, 10 * n, sf.olrF); cmp('asr', o.sf, 9 * n, sf.asrF); cmp('cloud', o.sf, 5 * n, sf.cloud.map((x, k) => 0)); // cloud is filled by physics() on the CPU, so only its range is shown
+    cmp('swSfcFrac', o.rd, 2 * NL * n, c.sw); cmp('lwSfc0', o.rd, (2 * NL + 1) * n, c.l0);
+    let hm = 0, hs = 0; for (let l = 0; l < NL; l++) for (let k = 0; k < n; k++) { const d = Math.abs(o.rd[l * n + k] - c.H[l][k]) * 86400; if (!(d <= hm)) hm = d; hs += d; }
+    R.heatKday = { max: hm, mean: hs / (n * NL) };
+    for (const k in R) log(k.padEnd(10) + ' max |GPU-CPU| ' + R[k].max.toExponential(2) + '  mean ' + R[k].mean.toExponential(2) + (R[k].ref != null ? '  (mean |CPU| ' + R[k].ref.toFixed(3) + ')' : ''));
+    const out = { diff: R, cpuMsPerDay: cpuMs };
+    if (run) {
+      const steps = Math.ceil(run * g.stepsPerDay / drv.chunk) * drv.chunk; t0 = performance.now(); g.resetAcc();
+      for (let d = 0; d < steps; d += drv.chunk * 8) await drv.advance(drv.chunk * 8);
+      const ms = (performance.now() - t0) / run, s = g.snapshot(), m = g.means();
+      out.gpu = { msPerDay: ms, Ta: s.global.Ta, ice: s.global.ice, imbalance: m.global.imbalance, bad: s.bad, ocean: s.ocean };
+      let pw = 0, w = 0, cl = 0; for (let j = 0; j < nlat; j++) { const cc = Math.cos((-90 + (j + 0.5) * 180 / nlat) * Math.PI / 180); for (let i = 0; i < nlon; i++) { pw += s.precip[j * nlon + i] * cc; cl += sf.cloud[j * nlon + i] * cc; w += cc; } }
+      out.gpu.precip = pw / w; out.gpu.cloud = cl / w;
+      log('GPU run ' + run + ' days: ' + JSON.stringify(out.gpu));
+    }
+    window.result = out; log('done');
+  } catch (err) { log('FAILED: ' + err.message); window.result = { error: err.message }; }
+})();
+</script>

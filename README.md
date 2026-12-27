@@ -32,7 +32,15 @@ simplified, resolution is coarse, and runs are short.
 - **Star type**: F2 to M5. The star's temperature sets how much of its light is visible versus
   near-infrared (blackbody, two bands), which changes the albedo of ice, snow, cloud and
   vegetation and the share of sunlight absorbed in the air. Brightness is set separately.
-- **Banded radiation with adjustable composition** (experimental, CPU only, 4 or more levels):
+- **Three-layer ocean** (Ocean layers selector; 1 restores the single slab): mixed layer,
+  500 m thermocline and 3 km deep layer. Only the mixed layer carries currents; the lower layers
+  hold heat and exchange it by vertical diffusion (weaker under sea ice), wind-driven Ekman
+  upwelling and downwelling, overturning where a layer is colder than the one below (polar
+  sinking), and slow lateral mixing. The exchange conserves heat to rounding error. Layers:
+  thermocline temperature, deep temperature, upwelling. The lower layers start from a guessed
+  profile and take centuries to equilibrate, so the ocean keeps taking up a few W/m² for the
+  length of any run you will do in a browser. `tools/ocean3.js` prints the layer budget.
+- **Banded radiation with adjustable composition** (experimental, CPU and GPU, 4 or more levels):
   choose Radiation = Banded to replace the fitted formulas with a two-stream calculation through
   every layer, in 6 shortwave and 11 longwave bands. H2O, CO2, CH4 and O3 absorb; air
   (Rayleigh), clouds and an aerosol layer scatter; the star's blackbody sets the light in each
@@ -113,4 +121,7 @@ the GPU runs 16 to 48 steps, hands the state back, and the CPU does its part onc
 Measured on an NVIDIA T4 at 8 levels, full model: 5 degrees 12 model days/s (CPU 0.5),
 1.9x2.5 degrees 3.6 days/s, 1 degree (180x360, GPU only) 0.29 days/s. After 30 model days from
 the same start the GPU and CPU aquaplanets agree to 0.05 C in global mean temperature.
+The banded radiation is ported too (`web/gpu-rad-test.html` runs one radiation call on the same
+state on both back-ends: fluxes agree to 0.002 W/m², heating to 0.0001 K/day; the 5-degree,
+8-level aquaplanet with Banded runs 82 ms per model day on the T4 against 4 s on the CPU).
 `web/gpu-bench.html` compares the dry dynamical core on the two back-ends step for step.

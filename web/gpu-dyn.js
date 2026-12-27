@@ -194,8 +194,9 @@ struct Coef { a: f32, b: f32, c: f32, pad: f32 };
 }`;
 
     // ---- column physics and drag: a line-by-line port of physics() in gcm.js ---------------------
+    const BAND = PHYS_ON && !!(gcm.gpu.rad && gcm.gpu.rad.on), RDN = 2 * NL + 4;
     const SFN = ['Tl', 'Wsoil', 'Ts', 'precip', 'evap', 'cloud', 'taux', 'tauy', 'netSfc', 'asrF', 'olrF', 'TaC'], NSF = SFN.length + 1; // + dE
-    const FXN = ['geo', 'elev', 'dzdx', 'dzdy', 'sol2', 'E', 'albL'];
+    const FXN = ['geo', 'elev', 'dzdx', 'dzdy', 'sol2', 'E', 'albL', 'rAv', 'rAn', 'rMu'];
     const PN = Object.keys(gcm.gpu.physParams());
     const PRE = PN.map((k, i) => `let ${k} = PP[${i}];`).join(' ');
     const QB = d.CLASSIC ? 0 : NB;
@@ -210,6 +211,8 @@ const oQB: u32 = ${oQ + QB * n}u;
 @group(0) @binding(3) var<storage, read_write> SF: array<f32>;
 @group(0) @binding(4) var<storage, read> ST: array<f32>;
 @group(0) @binding(5) var<storage, read> PP: array<f32>;
+${BAND ? `@group(0) @binding(6) var<storage, read> RD: array<f32>;
+const rSw: u32 = ${2 * NL * n}u; const rL0: u32 = ${(2 * NL + 1) * n}u; const rKl: u32 = ${(2 * NL + 2) * n}u; const rTs: u32 = ${(2 * NL + 3) * n}u;` : ''}
 fn qsat(T: f32, p: f32) -> f32 {
   let es = 610.78 * exp(min(17.27 * (T - 273.15) / (T - 35.85), 80.0));
   return min(0.3, 0.622 * es / max(p - 0.378 * es, 1.0));
@@ -229,9 +232,9 @@ fn qsat(T: f32, p: f32) -> f32 {
   let ch = chFac * ws; let land = ST[sGeo + k] == 1.0; let sf = 1.0 - swAtm;
   let tr = max(ta + 273.15, 1.0) / 193.15;
   let olr = max(Aeff + Blocal * ta, olrCold * tr * tr * tr * tr);
-  let lw = lw0 * min(1.0, olr / 100.0); let gf = geoFlux;
-  var ts = 0.0; var alb = 0.0; var ev = 0.0; var fl = 0.0; var iceF = 0.0;
-  let lwc = lwK + ch * CP; let ao = C[cAlb + j];
+  ${BAND ? 'let kl = RD[rKl + k]; let lw = RD[rL0 + k] + kl * ta; let swS = RD[rSw + k] * Ssol;' : 'let kl = lwK; let lw = lw0 * min(1.0, olr / 100.0);'} let gf = geoFlux;
+  var ts = 0.0; var alb = 0.0; var ev = 0.0; var fl = 0.0; var iceF = 0.0; var swN = 0.0;
+  let lwc = kl + ch * CP; let ao = C[cAlb + j];
   let Ek = ST[sE + k] + SF[fdE + k]; // mixed-layer heat: the chunk's starting value plus what this chunk has added so far
   if (land) {
     ts = SF[fTl + k];
@@ -240,25 +243,27 @@ fn qsat(T: f32, p: f32) -> f32 {
     let beta = min(1.0, SF[fW + k] / (0.75 * soilMax)) * (1.0 - fs);
     let qs0 = qsat(ts + 273.15, PS); ev = ch * beta * max(0.0, qs0 - max(qq / qSR, 0.5 * blRH * qs0));
     fl = lw + lwc * (ts - ta);
-    SF[fTl + k] = ts + dt / Cl * (sf * Ssol * (1.0 - alb) - fl - LV * ev + gf);
+    ${BAND ? '' : 'let swS = sf * Ssol * (1.0 - alb);'}
+    SF[fTl + k] = ts + dt / Cl * (swS - fl - LV * ev + gf); swN = swS;
   } else if (Ek >= 0.0) {
     ts = Tf + Ek / Co; alb = ao;
     let qs0 = qsat(ts + 273.15, PS); ev = ch * max(0.0, qs0 - max(qq / qSR, blRH * qs0));
     fl = lw + lwc * (ts - ta);
-    SF[fdE + k] += dt * (sf * Ssol * (1.0 - alb) - fl - LV * ev + gf);
+    ${BAND ? '' : 'let swS = sf * Ssol * (1.0 - alb);'}
+    SF[fdE + k] += dt * (swS - fl - LV * ev + gf); swN = swS;
   } else {
     let h = -Ek / LF; let f = min(1.0, h / iceRamp);
     iceF = f;
     alb = ao + (max(albIce, ao) - ao) * f;
     let kap = kIce / max(h, 0.05);
-    ts = min(0.0, (sf * Ssol * (1.0 - alb) - lw + lwc * ta + kap * Tf) / (lwc + kap));
+    ${BAND ? '' : 'let swS = sf * Ssol * (1.0 - alb);'}
+    ts = min(0.0, (swS - lw + lwc * ta + kap * Tf) / (lwc + kap));
     fl = lw + lwc * (ts - ta);
-    SF[fdE + k] += dt * (sf * Ssol * (1.0 - alb) - fl + gf);
+    SF[fdE + k] += dt * (swS - fl + gf); swN = swS;
   }
   SF[fTs + k] = ts; SF[fTa + k] = ta;
-  SF[fNet + k] = sf * Ssol * (1.0 - alb) - fl - LV * ev;
-  SF[fAsr + k] = Ssol * (1.0 - alb);
-  SF[fOlr + k] = olr;
+  SF[fNet + k] = swN - fl - LV * ev;
+  ${BAND ? '' : 'SF[fAsr + k] = Ssol * (1.0 - alb); SF[fOlr + k] = olr;'}
   let rad = 0.5 * (olr - swAtm * Ssol * (1.0 - alb));
   var qs = 1.0;
   if (CLASSIC) {
@@ -290,12 +295,14 @@ fn qsat(T: f32, p: f32) -> f32 {
   } else {
     var cT: array<f32, ${NL}>; var cQ: array<f32, ${NL}>; var cZ: array<f32, ${NL}>; var cD: array<f32, ${NL}>;
     for (var l = 0u; l < NL; l++) { cT[l] = S[oT + l * N + k] * C[cPI + l]; cQ[l] = S[oQ + l * N + k]; }
-    let R = 2.0 * rad; let tst = tStrat * sqrt(sqrt(max(olr, 0.0) / 240.0));
+${BAND ? `    for (var l = 0u; l < NL; l++) { cT[l] += RD[l * N + k] * dt; }
+    cT[NB] += hc * (ch * CP * (ts - ta) + kl * (ts - RD[rTs + k]));
+` : `    let R = 2.0 * rad; let tst = tStrat * sqrt(sqrt(max(olr, 0.0) / 240.0));
     var H = 0.0;
     for (var l = 0u; l < NL; l++) { if (cT[l] < tst) { let h = (tst - cT[l]) * rst; cT[l] += h; H += h; } }
     for (var l = 0u; l < NL; l++) { cT[l] -= (hc * R + H) * (ra + rb * C[cSig + l]) / f32(NL); }
     cT[NB] += hc * fl;
-    cQ[NB] += ev * dt / MASS;
+`}    cQ[NB] += ev * dt / MASS;
     if (zs > 0.0) {
       let w = uc * ST[sDzdx + k] + vc * ST[sDzdy + k];
       if (w > 0.0) { let dq = cQ[NB] * min(0.5, w * dt / Hq); cQ[NB] -= dq; pr += dq; cT[NB] += LC * dq; }
@@ -354,7 +361,7 @@ fn qsat(T: f32, p: f32) -> f32 {
   if (land) { SF[fW + k] = clamp(SF[fW + k] + dt * (Pk - ev), 0.0, soilMax); }
   SF[fP + k] += pe * (Pk - SF[fP + k]); SF[fEv + k] += pe * (ev - SF[fEv + k]);
   let rh = min(1.0, qq / qs);
-  SF[fCl + k] += 0.02 * (min(1.0, max(0.0, (rh - 0.6) / 0.4) * 0.6 + min(1.0, Pk * 86400.0 / 12.0) * 0.7) - SF[fCl + k]);
+  ${BAND ? '//' : ''} SF[fCl + k] += 0.02 * (min(1.0, max(0.0, (rh - 0.6) / 0.4) * 0.6 + min(1.0, Pk * 86400.0 / 12.0) * 0.7) - SF[fCl + k]);
   let st = chFac * ws * (1.0 - iceF);
   SF[fTx + k] = st * uc; SF[fTy + k] = st * vc;
 }`;
@@ -380,6 +387,141 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
   } else if (l == 0u && sponge < 1.0) { uu *= sponge; vv *= sponge; }
   S[iu] = clamp(uu, -windMax, windMax); S[iv] = clamp(vv, -windMax, windMax);
 }`;
+    // ---- banded radiation: a port of column() in rad.js and of the cloud diagnosis in radStep() in gcm.js ----
+    let RADSH = '', bandPT = null;
+    if (BAND) {
+      const Rad = root.Rad, RC = root.RadCoef, rd = gcm.gpu.rad, NLW = RC.lw.length, NSW = RC.sw.length, L1 = NL + 1, aer = rd.aer;
+      bandPT = Float32Array.from(Rad.planckTable(RC));
+      const arr = (a) => `array<f32, ${a.length}> = array<f32, ${a.length}>(${Array.from(a, fl).join(', ')})`;
+      const gray = (B) => B.gray.length ? B.gray.map((g) => `${fl(g[1])} * U[${g[0] * NL}u + l]`).join(' + ') : '0.0';
+      const lwCode = RC.lw.map((B, b) => `  for (var l = 0u; l < NL; l++) { maj[l] = U[${B.gas * NL}u + l] * pow(prs[l], ${fl(B.n)}); base[l] = ${fl(B.c)} * cont[l] + pg[l] * (${gray(B)}); }\n` +
+        B.k.map((k, i) => `  lwTerm(${b}u, ${fl(k)}, ${fl(B.w[i])});`).join('\n')).join('\n');
+      const swCode = RC.sw.map((B, b) => `      for (var l = 0u; l < NL; l++) { maj[l] = U[${B.gas * NL}u + l] * pow(prs[l], ${fl(B.n)}); swLayer(l, ${b}u, ${gray(B)}, ${fl(B.ray)}, ps == 0u, ctot); }\n` +
+        B.k.map((k, i) => `      swTerm(wp * Ssol * ${fl(rd.sfrac[b] * B.w[i])}, ${fl(k)}, ${b < 3 ? 'av' : 'an'}, mu);`).join('\n')).join('\n');
+      const A = (nm, len) => `var<private> ${nm}: array<f32, ${len}>;`;
+      RADSH = HEAD + `
+const fTs: u32 = ${2 * n}u; const fP: u32 = ${3 * n}u; const fCl: u32 = ${5 * n}u; const fAsr: u32 = ${9 * n}u; const fOlr: u32 = ${10 * n}u; const fTa: u32 = ${11 * n}u;
+const sSol: u32 = ${FXN.indexOf('sol2') * n}u; const sAv: u32 = ${FXN.indexOf('rAv') * n}u; const sAn: u32 = ${FXN.indexOf('rAn') * n}u; const sMu: u32 = ${FXN.indexOf('rMu') * n}u;
+const rW: u32 = ${NL * n}u; const rSw: u32 = ${2 * NL * n}u; const rL0: u32 = ${(2 * NL + 1) * n}u; const rKl: u32 = ${(2 * NL + 2) * n}u; const rTs: u32 = ${(2 * NL + 3) * n}u;
+const NLW: u32 = ${NLW}u; const L1: u32 = ${L1}u; const NT: f32 = ${fl(Rad.NT)}; const TT0: f32 = ${fl(Rad.T0)};
+const SIG: f32 = 5.670374e-8; const DIFF: f32 = 1.66; const GRAV: f32 = ${fl(rd.G)}; const NGRAY: f32 = ${fl(RC.ngray)};
+const O3: ${arr(rd.o3)}; const AERT: ${arr(aer ? aer.tau : new Float64Array(NL))};
+const AERF: ${arr(Rad.SWLAM.map((w) => aer ? Math.pow(w / 0.55, -aer.ang) : 0))}; const AOM: f32 = ${fl(aer ? aer.om : 0)}; const AG: f32 = ${fl(aer ? aer.g : 0)};
+const LOM: ${arr(Rad.LIQ.om)}; const IOM: ${arr(Rad.ICE.om)};
+const LEXT: f32 = ${fl(Rad.LIQ.ext)}; const IEXT: f32 = ${fl(Rad.ICE.ext)}; const LG: f32 = ${fl(Rad.LIQ.g)}; const IG: f32 = ${fl(Rad.ICE.g)}; const LLW: f32 = ${fl(Rad.LIQ.lw)}; const ILW: f32 = ${fl(Rad.ICE.lw)};
+const CFPOW: f32 = ${fl(Rad.cfPow)};
+@group(0) @binding(0) var<storage, read> S: array<f32>;
+@group(0) @binding(1) var<storage, read> G: array<f32>;
+@group(0) @binding(2) var<storage, read> C: array<f32>;
+@group(0) @binding(3) var<storage, read_write> SF: array<f32>;
+@group(0) @binding(4) var<storage, read> ST: array<f32>;
+@group(0) @binding(5) var<storage, read> PP: array<f32>;
+@group(0) @binding(6) var<storage, read_write> RD: array<f32>;
+@group(0) @binding(7) var<storage, read> PT: array<f32>;
+${A('U', 5 * NL)} ${A('prs', NL)} ${A('pg', NL)} ${A('cont', NL)} ${A('tcl', NL)} ${A('cf', NL)} ${A('lwp', NL)} ${A('iwp', NL)} ${A('maj', NL)} ${A('base', NL)}
+${A('PF', (2 * NL + 2) * NLW)} ${A('tt', NL)} ${A('src', NL)} ${A('srd', NL)} ${A('lwUp', L1)} ${A('lwDn', L1)} ${A('swUp', L1)} ${A('swDn', L1)}
+${A('sTau', NL)} ${A('sG', NL)} ${A('Rdir', NL)} ${A('Ttot', NL)} ${A('Rdif', NL)} ${A('Tdif', NL)} ${A('Tb', NL)} ${A('Rb', L1)} ${A('Rbd', L1)}
+fn qsat(T: f32, p: f32) -> f32 {
+  let es = 610.78 * exp(min(17.27 * (T - 273.15) / (T - 35.85), 80.0));
+  return min(0.3, 0.622 * es / max(p - 0.378 * es, 1.0));
+}
+fn planck(T: f32, row: u32) { // band emission at temperature T into row of PF
+  let x = clamp(T - TT0, 0.0, NT - 1.001); let i = u32(x); let f = x - f32(i); let e = SIG * T * T * T * T;
+  for (var b = 0u; b < NLW; b++) { PF[row * NLW + b] = e * mix(PT[i * NLW + b], PT[(i + 1u) * NLW + b], f); }
+}
+fn lwTerm(b: u32, k: f32, w: f32) { // one k-term of a longwave band: rows 0..NL-1 of PF are layers, NL..2NL interfaces, 2NL+1 the surface
+  for (var l = 0u; l < NL; l++) {
+    let tau = DIFF * (k * maj[l] + base[l]) + tcl[l]; let t = exp(-tau); let f = tau / (tau + 0.278); let bl = PF[l * NLW + b];
+    tt[l] = t; src[l] = (bl + f * (PF[(NL + l) * NLW + b] - bl)) * (1.0 - t); srd[l] = (bl + f * (PF[(NL + l + 1u) * NLW + b] - bl)) * (1.0 - t);
+  }
+  var f = PF[(2u * NL + 1u) * NLW + b]; lwUp[NL] += w * f;
+  for (var l = i32(NL) - 1; l >= 0; l--) { f = f * tt[l] + src[l]; lwUp[l] += w * f; }
+  f = 0.0;
+  for (var l = 0u; l < NL; l++) { f = f * tt[l] + srd[l]; lwDn[l + 1u] += w * f; }
+}
+fn swLayer(l: u32, b: u32, s: f32, ray: f32, cloudy: bool, ctot: f32) { // grey absorption and the scatterers of one layer in one band
+  var ext = ray * PP_PS / f32(NL) / 1.0e5 * (9.81 / GRAV); var sc = ext; var sg = 0.0;
+  if (cloudy && cf[l] > 0.0) {
+    let e = pow(cf[l] / ctot, CFPOW); let tl = LEXT * lwp[l] * e; let ti = IEXT * iwp[l] * e;
+    ext += tl + ti; sc += LOM[b] * tl + IOM[b] * ti; sg += LG * LOM[b] * tl + IG * IOM[b] * ti;
+  }
+  if (AERT[l] > 0.0) { let ta = AERT[l] * AERF[b]; ext += ta; sc += AOM * ta; sg += AG * AOM * ta; }
+  base[l] = s + ext; sTau[l] = sc; sG[l] = sg / max(sc, 1.0e-30);
+}
+fn swTerm(Sk: f32, k: f32, alb: f32, mu: f32) { // one k-term of a shortwave band: delta-Eddington layers joined by the adding method
+  for (var l = 0u; l < NL; l++) {
+    var tau = k * maj[l] + base[l]; var om = sTau[l] / tau; var gg = sG[l];
+    let f = gg * gg; tau *= 1.0 - om * f; om = min((1.0 - f) * om / (1.0 - om * f), 0.999999); gg = (gg - f) / (1.0 - f);
+    let lam = sqrt(3.0 * (1.0 - om) * (1.0 - om * gg)); let u = 1.5 * (1.0 - om * gg) / lam;
+    var d = 1.0 - lam * lam * mu * mu; if (abs(d) < 1.0e-4) { d = 1.0e-4; }
+    let al = 0.75 * om * mu * (1.0 + gg * (1.0 - om)) / d; let ga = 0.5 * om * (1.0 + 3.0 * gg * (1.0 - om) * mu * mu) / d;
+    let ep = exp(min(lam * tau, 40.0)); let em = 1.0 / ep; let Nn = (u + 1.0) * (u + 1.0) * ep - (u - 1.0) * (u - 1.0) * em;
+    let rd = (u + 1.0) * (u - 1.0) * (ep - em) / Nn; let td = 4.0 * u / Nn; let tb = exp(-min(tau / mu, 60.0));
+    Rdif[l] = rd; Tdif[l] = td; Tb[l] = tb;
+    Rdir[l] = clamp((al - ga) * td * tb + (al + ga) * rd - (al - ga), 0.0, 1.0);
+    Ttot[l] = min(1.0, max(tb, (al + ga) * td + (al - ga) * rd * tb - (al + ga - 1.0) * tb));
+  }
+  Rb[NL] = alb; Rbd[NL] = alb;
+  for (var l = i32(NL) - 1; l >= 0; l--) {
+    let den = 1.0 - Rdif[l] * Rbd[l + 1];
+    Rb[l] = Rdir[l] + Tdif[l] * ((Ttot[l] - Tb[l]) * Rbd[l + 1] + Tb[l] * Rb[l + 1]) / den;
+    Rbd[l] = Rdif[l] + Tdif[l] * Tdif[l] * Rbd[l + 1] / den;
+  }
+  var Td = 1.0; var Tt = 1.0; var Ra = 0.0;
+  for (var l = 0u; l <= NL; l++) {
+    let den = 1.0 - Ra * Rbd[l];
+    swUp[l] += Sk * (Td * Rb[l] + (Tt - Td) * Rbd[l]) / den;
+    swDn[l] += Sk * (Td + ((Tt - Td) + Td * Rb[l] * Ra) / den);
+    if (l < NL) { let d2 = 1.0 - Ra * Rdif[l]; Tt = Td * Ttot[l] + ((Tt - Td) + Td * Rdir[l] * Ra) * Tdif[l] / d2; Ra = Rdif[l] + Tdif[l] * Tdif[l] * Ra / d2; Td *= Tb[l]; }
+  }
+}
+var<private> PP_PS: f32;
+@compute @workgroup_size(${WS}) fn rad(@builtin(global_invocation_id) g: vec3<u32>) {
+  let k = gidx(g); if (k >= N) { return; }
+  ${PRE}
+  PP_PS = PS;
+  let Ssol = ST[sSol + k]; let tsC = SF[fTs + k]; let ts = tsC + 273.15; let mu = ST[sMu + k]; let av = ST[sAv + k]; let an = ST[sAn + k];
+  let conv = cldConv * min(1.0, SF[fP + k] * 86400.0 / 10.0);
+  let dm = PS / f32(NL) / GRAV;
+  for (var l = 0u; l < NL; l++) { RD[rW + l * N + k] += wRel * (G[gW + l * N + k] - RD[rW + l * N + k]); }
+  var tot = 1.0; var Tprev = 0.0;
+  for (var l = 0u; l < NL; l++) {
+    let sg = C[cSig + l]; let p = sg * PS; let T = S[oT + l * N + k] * C[cPI + l]; let qs = qsat(T, p); let qv = S[oQ + l * N + k]; let rh = qv / qs;
+    let q = max(qv, 1.0e-7) * h2oScale;
+    var c = 0.0;
+    if (sg > 0.12) {
+      let x = clamp((rh - cldRH) / (1.0 - cldRH), 0.0, 1.0); let la = select(l - 1u, 0u, l == 0u);
+      let up = clamp(0.5 * (RD[rW + l * N + k] + RD[rW + la * N + k]) * wSc, 0.0, 1.0); let c0 = select(cldBack, cldLow, sg > 0.75);
+      c = x * (c0 + (cldMax - c0) * up); if (sg > 0.3 && sg < 0.92) { c = max(c, conv); }
+    }
+    var thin = 1.0;
+    ${NL !== 8 ? `if (c > 0.0) { let c8 = c; c = 1.0 - pow(1.0 - c8, ${fl(8 / NL)}); thin = c8 / max(c, 1.0e-6); }` : ''}
+    let w = select(0.0, min(cldCap, thin * cldWater * qs * dm * 1000.0), c > 0.0); let fi = clamp((263.0 - T) / 25.0, 0.0, 1.0);
+    cf[l] = c; lwp[l] = w * (1.0 - fi); iwp[l] = w * fi * 0.5; tot *= 1.0 - c;
+    prs[l] = p / 1.0e5; pg[l] = pow(prs[l], NGRAY);
+    U[l] = q * dm; U[${NL}u + l] = co2v * ${fl(Rad.MW[1])} * dm; U[${2 * NL}u + l] = ch4v * ${fl(Rad.MW[2])} * dm; U[${3 * NL}u + l] = O3[l] * ${fl(Rad.MW[3])} * dm; U[${4 * NL}u + l] = dm * ${fl(Rad.MW[4])};
+    cont[l] = U[l] * (q * p / 622.0) * exp(1800.0 * (1.0 / T - 1.0 / 296.0));
+    tcl[l] = select(0.0, -log(1.0 - c + c * exp(-(LLW * lwp[l] + ILW * iwp[l]))), c > 0.0);
+    planck(T, l); planck(select(0.5 * (T + Tprev), T, l == 0u), NL + l); Tprev = T;
+    lwUp[l] = 0.0; lwDn[l] = 0.0; swUp[l] = 0.0; swDn[l] = 0.0;
+  }
+  lwUp[NL] = 0.0; lwDn[NL] = 0.0; swUp[NL] = 0.0; swDn[NL] = 0.0;
+  let ctot = 1.0 - tot;
+  planck(SF[fTa + k] + 273.15, 2u * NL); planck(ts, 2u * NL + 1u);
+${lwCode}
+  if (Ssol > 0.0 && mu > 0.0) {
+    for (var ps = 0u; ps < 2u; ps++) {
+      let wp = select(ctot, 1.0 - ctot, ps == 1u); if (wp < 1.0e-4) { continue; }
+${swCode}
+    }
+  }
+  for (var l = 0u; l < NL; l++) { RD[l * N + k] = ((swDn[l] - swUp[l] + lwDn[l] - lwUp[l]) - (swDn[l + 1u] - swUp[l + 1u] + lwDn[l + 1u] - lwUp[l + 1u])) * hk; }
+  let kl = 4.0 * SIG * ts * ts * ts;
+  RD[rSw + k] = select(0.0, (swDn[NL] - swUp[NL]) / Ssol, Ssol > 0.0);
+  RD[rKl + k] = kl; RD[rTs + k] = tsC; RD[rL0 + k] = SIG * ts * ts * ts * ts - lwDn[NL] - kl * tsC;
+  SF[fOlr + k] = lwUp[0]; SF[fAsr + k] = Ssol - swUp[0]; SF[fCl + k] = ctot;
+}`;
+    }
     const SU = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
     const buf = (len, usage) => device.createBuffer({ size: Math.ceil(len / 4) * 16, usage: usage || SU });
     const bH = buf(2 * NL * n + NL * nv), hA = new Float32Array(2 * NL * n + NL * nv);
@@ -400,6 +542,7 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
     }
     const [pDiag, pVort, pTend, pFilt, pUpd, pPhys, pDrag] = await Promise.all([pipe(DIAG, 'diag'), pipe(DIAG, 'vort'), pipe(TEND, 'tend'), pipe(FILT, 'filt'), pipe(UPD, 'upd'),
       PHYS_ON ? pipe(PHYS, 'phys') : null, PHYS_ON ? pipe(DRAG, 'drag') : null]);
+    const pRad = BAND ? await pipe(RADSH, 'rad') : null;
     const range = (off, cnt) => { const b = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, new Uint32Array([off, cnt, 0, 0])); return b; };
     const rAll = range(0, NS), rState = range(0, oQ), rTh = range(oT, NL * n);
     const bSF = buf(NSF * n), bST = buf(FXN.length * n), bPP = buf(PN.length);
@@ -407,7 +550,9 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
     const bg = (p, bufs) => device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: bufs.map((b, i) => ({ binding: i, resource: { buffer: b } })) });
     const gDiag = bg(pDiag, [bS, bG, bC, bH]), gVort = bg(pVort, [bS, bG, bC]), gTend = bg(pTend, [bS, bG, bC, bR, bH]);
     const gFiltT = bT.map((t) => bg(pFilt, [bR, t, bC, bK, rAll])), gFiltS = bg(pFilt, [bS, bR, bC, bK, rState]), gFiltTh = bg(pFilt, [bS, bR, bC, bK, rTh]);
-    const gPhys = PHYS_ON ? bg(pPhys, [bS, bG, bC, bSF, bST, bPP]) : null, gDrag = PHYS_ON ? bg(pDrag, [bS, bC, bST, bPP]) : null;
+    const bRD = BAND ? buf(RDN * n) : null, bPT = BAND ? buf(bandPT.length) : null; if (BAND) device.queue.writeBuffer(bPT, 0, bandPT);
+    const gRad = BAND ? bg(pRad, [bS, bG, bC, bSF, bST, bPP, bRD, bPT]) : null; let radWait = 1e9; // steps since the last radiation call
+    const gPhys = PHYS_ON ? bg(pPhys, BAND ? [bS, bG, bC, bSF, bST, bPP, bRD] : [bS, bG, bC, bSF, bST, bPP]) : null, gDrag = PHYS_ON ? bg(pDrag, [bS, bC, bST, bPP]) : null;
     const gUpd = []; // [ring position][coefficient set]
     for (let r = 0; r < 3; r++) gUpd.push(coefs.map((cb) => bg(pUpd, [bS, bT[r], bT[(r + 2) % 3], bT[(r + 1) % 3], cb])));
     let nstep = 0;
@@ -459,12 +604,14 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
       for (let done = 0; done < nsteps; done += CHUNK) {
         gp.pre();
         { const r = gp.rot(); if (r.rev !== rotRev) { rotRev = r.rev; C.set(d.fe, cF); C[cOm] = r.om2; device.queue.writeBuffer(bC, 0, C); } } // the spin changed: new Coriolis parameter
+        const doRad = BAND && radWait >= gp.rad.every; if (doRad) { gp.rad.pre(); radWait = 0; } radWait += CHUNK;
         if (gp.rev() !== rev) { uploadAll(); rev = gp.rev(); }
-        else { stA.set(gp.fixed.sol2, 4 * n); stA.set(gp.fixed.E, 5 * n); stA.set(gp.fixed.albL, 6 * n); device.queue.writeBuffer(bST, 4 * n * 4, stA, 4 * n, 3 * n); }
+        else { for (let i = 4; i < FXN.length; i++) stA.set(gp.fixed[FXN[i]], i * n); device.queue.writeBuffer(bST, 4 * n * 4, stA, 4 * n, (FXN.length - 4) * n); }
         const pp = gp.physParams(); PN.forEach((k, i) => { ppA[i] = pp[k]; });
         device.queue.writeBuffer(bPP, 0, ppA);
         const enc = device.createCommandEncoder();
         enc.clearBuffer(bSF, SFN.length * n * 4, n * 4);
+        if (doRad) run(enc, pRad, gRad, n);
         for (let s = 0; s < CHUNK; s++) encodeStep(enc);
         enc.copyBufferToBuffer(bS, 0, bRead, 0, NS * 4); enc.copyBufferToBuffer(bSF, 0, bReadSF, 0, NSF * n * 4);
         device.queue.submit([enc.finish()]);
@@ -481,9 +628,22 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
         gp.post(CHUNK, dE);
       }
     }
+    // test hook: one radiation call on the CPU model's present state (with its smoothed vertical motion), read back
+    async function radDiag() {
+      gp.rad.pre(); uploadAll(); rev = gp.rev();
+      const pp = gp.physParams(); PN.forEach((k, i) => { ppA[i] = pp[k]; }); device.queue.writeBuffer(bPP, 0, ppA);
+      const w = new Float32Array(NL * n); gp.rad.cpu.wBar.forEach((a, l) => w.set(a, l * n));
+      device.queue.writeBuffer(bRD, NL * n * 4, w); device.queue.writeBuffer(bG, gW * 4, w);
+      const rb = device.createBuffer({ size: RDN * n * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const enc = device.createCommandEncoder(); run(enc, pRad, gRad, n);
+      enc.copyBufferToBuffer(bRD, 0, rb, 0, RDN * n * 4); enc.copyBufferToBuffer(bSF, 0, bReadSF, 0, NSF * n * 4); device.queue.submit([enc.finish()]);
+      await Promise.all([rb.mapAsync(GPUMapMode.READ), bReadSF.mapAsync(GPUMapMode.READ)]);
+      const out = { rd: new Float32Array(rb.getMappedRange().slice(0)), sf: new Float32Array(bReadSF.getMappedRange().slice(0)) };
+      rb.unmap(); bReadSF.unmap(); rb.destroy(); radWait = 1e9; return out;
+    }
     if (!PHYS_ON) upload();
-    const destroy = () => { for (const b of [bH, bS, bG, bR, ...bT, bC, bK, bRead, bSF, bST, bPP, bReadSF, rAll, rState, rTh, ...coefs]) b.destroy(); };
-    return { step, upload, download, advance, destroy, chunk: CHUNK, done: () => device.queue.onSubmittedWorkDone(), layout: { oU, oV, oT, oE, oQ, NS, n, nv, NL, NQ } };
+    const destroy = () => { for (const b of [bH, bS, bG, bR, ...bT, bC, bK, bRead, bSF, bST, bPP, bReadSF, ...(BAND ? [bRD, bPT] : []), rAll, rState, rTh, ...coefs]) b.destroy(); };
+    return { step, upload, download, advance, destroy, radDiag: BAND ? radDiag : null, band: BAND, chunk: CHUNK, done: () => device.queue.onSubmittedWorkDone(), layout: { oU, oV, oT, oE, oQ, NS, n, nv, NL, NQ } };
   }
   root.GPUDyn = { createGPUDyn };
 })(typeof self !== 'undefined' ? self : this);

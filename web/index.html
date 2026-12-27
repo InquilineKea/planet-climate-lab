@@ -56,7 +56,7 @@
     <p class="hint">Changing the planet restarts the model.</p>
     <h2>Forcing</h2>
     <label>CO₂ (× reference) <output id="co2O"></output><input type="range" id="co2" min="-3" max="12" step="0.25" value="0"></label>
-    <label title="Simple: fitted formulas for outgoing heat and absorbed sunlight (fast, runs on GPU). Banded: sunlight in 6 colour bands and heat radiation in 11 bands pass through every layer, absorbed by water vapour, CO₂, ozone and methane and scattered by air, clouds and aerosols. Banded needs 4 or more levels and runs on the CPU. Changing it restarts the run">Radiation
+    <label title="Simple: fitted formulas for outgoing heat and absorbed sunlight (fast). Banded: sunlight in 6 colour bands and heat radiation in 11 bands pass through every layer, absorbed by water vapour, CO₂, ozone and methane and scattered by air, clouds and aerosols. Banded needs 4 or more levels and runs on the CPU. Changing it restarts the run">Radiation
       <select id="rad"><option value="simple" selected>Simple (fitted formulas)</option><option value="banded">Banded (gases, clouds, aerosols)</option></select></label>
     <div id="radBox">
     <p class="hint" id="radNote"></p>
@@ -74,6 +74,8 @@
     <label>Stellar flux (% of Earth's) <output id="solarO"></output><input type="range" id="solar" min="0" max="200" step="0.5" value="100"></label>
     <label>Obliquity (°) <output id="oblO"></output><input type="range" id="obl" min="0" max="90" step="0.5" value="23.5"></label>
     <label>Deep-ocean heat transport (×) <output id="ohtO"></output><input type="range" id="oht" min="0" max="2" step="0.05" value="1"></label>
+    <label>Ocean layers
+      <select id="ocLayers"><option value="3" selected>3: mixed layer, thermocline (500 m), deep (3 km)</option><option value="1">1: mixed layer only</option></select></label>
     <label>Seasons
       <select id="season"><option value="">Running through the year</option><option value="0">Held at northern spring equinox</option><option value="0.25">Held at northern summer solstice</option><option value="0.5">Held at northern autumn equinox</option><option value="0.75">Held at northern winter solstice</option></select></label>
     <label>Initial state

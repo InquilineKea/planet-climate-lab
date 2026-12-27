@@ -101,6 +101,9 @@
     wl: { name: 'UBOT/VBOT · Surface wind speed', unit: 'm/s', min: 0, max: 20, cm: 'speed', get: s => s.wl || (s.wl = mag(s.ul, s.vl)) },
     wu: { name: 'U250/V250 · Jet-level wind speed (250 hPa)', unit: 'm/s', min: 0, max: 60, cm: 'speed', get: s => s.wu || (s.wu = mag(s.uu, s.vu)) },
     oc: { name: 'Ocean current speed', unit: 'cm/s', min: 0, max: 4, cm: 'speed', ocean: true, get: s => s.wo || (s.wo = Float32Array.from(mag(s.uc, s.vc), x => x * 100)) },
+    to2: { name: 'Thermocline temperature (ocean layer 2)', unit: '°C', min: -2, max: 20, cm: 'thermal', ocean: true, get: s => s.to2 },
+    to3: { name: 'Deep-ocean temperature (ocean layer 3)', unit: '°C', min: -2, max: 6, cm: 'thermal', ocean: true, get: s => s.to3 },
+    wup: { name: 'Ocean upwelling (+) and downwelling (−)', unit: 'cm/day', min: -5, max: 5, cm: 'div', ocean: true, get: s => s.ocUp && (s.wup || (s.wup = Float32Array.from(s.ocUp, x => x * 100))) },
     soil: { name: 'SOILW · Soil moisture', unit: 'fraction', min: 0, max: 1, cm: 'soil', land: true, get: s => s.soil },
     geo: { name: 'Geography only', unit: '', min: 0, max: 1, cm: 'gray', get: () => null }
   };
@@ -336,7 +339,7 @@
   Object.assign(fmt, { ch4: (v) => { const x = Math.pow(2, +v); return x < 10 ? x.toFixed(2) : x.toFixed(0); }, o3: (v) => (+v).toFixed(2) + '×', h2o: (v) => Math.pow(2, +v).toFixed(2).replace(/\.?0+$/, '') + '×', aerTau: (v) => (+v).toFixed(2) });
   function radNote() {
     $('radBox').style.display = $('rad').value === 'banded' ? '' : 'none';
-    $('radNote').textContent = NLEV < 4 ? 'Banded radiation needs 4 or more levels (Levels, top bar); this run uses the simple scheme.' : 'Runs on the CPU, about half the speed of the simple scheme there. CO₂ 1× = 280 ppm.';
+    $('radNote').textContent = NLEV < 4 ? 'Banded radiation needs 4 or more levels (Levels, top bar); this run uses the simple scheme.' : 'Runs on GPU and CPU; several times slower than the simple scheme. CO₂ 1× = 280 ppm.';
   }
   const rotDays = () => Math.pow(2, +$('rot').value) * 0.99727, yearDays = () => Math.pow(2, +$('year').value);
   function params() {
@@ -344,7 +347,7 @@
       { radScheme: banded() ? 'banded' : 'simple', ch4ppm: Math.pow(2, +$('ch4').value), o3Scale: +$('o3').value, h2oScale: Math.pow(2, +$('h2o').value), aerType: $('aer').value, aerTau: +$('aerTau').value });
   }
   function baseParams() {
-    return { nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, init: $('init').value,
+    return { nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, init: $('init').value,
       radius: 6.371e6 * +$('radius').value, gravity: 9.81 * +$('gravity').value, rotDays: rotDays(), locked: $('locked').checked, yearDays: yearDays(), ecc: +$('ecc').value, psurf: 1e5 * Math.pow(2, +$('psurf').value), geoFlux: +$('geo').value, peri: +$('peri').value, fixSeason: $('season').value === '' ? null : +$('season').value,
       oblAmp: +$('oblAmp').value, oblPeriodYr: +$('oblPer').value, rotEnd: $('rotRamp').checked && !$('locked').checked ? Math.pow(2, +$('rotEnd').value) * 0.99727 : null, rotRampYr: +$('rotYr').value,
       startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
@@ -364,7 +367,7 @@
   }
   let restartTimer = 0;
   const restartSoon = () => { clearTimeout(restartTimer); restartTimer = setTimeout(start, 500); };
-  $('rad').onchange = () => { radNote(); restartSoon(); }; $('aer').onchange = restartSoon; radNote();
+  $('rad').onchange = () => { radNote(); restartSoon(); }; $('aer').onchange = restartSoon; $('ocLayers').onchange = restartSoon; radNote();
   $('star').onchange = () => { starNote(); restartSoon(); }; $('veg').onchange = restartSoon; starNote();
   function setPlanet(pl) {
     const P = Object.assign({}, TR.EARTH, pl);
@@ -440,7 +443,7 @@
       }
     };
     worker.postMessage({ cmd: 'init', params: Object.assign(params(), QS.get('topo') === '0' ? { topoDyn: 0 } : {}), // ?topo=0: terrain only changes drag, rain and temperature
-      geo, elev, spinYears: 30, paused, gpu: USE_GPU && !banded() });
+      geo, elev, spinYears: 30, paused, gpu: USE_GPU });
     worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[speed]));
   }
   const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];
@@ -612,6 +615,7 @@
     for (let j = 0; j < NLAT; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / NLAT) * DEG); for (let i = 0; i < NLON; i++) { const k = j * NLON + i; pw += snap.precip[k] * c; w += c; jet = Math.max(jet, Math.hypot(snap.uu[k], snap.vu[k])); } }
     const st = [[snap.global.Ta.toFixed(1) + ' °C', 'Global mean air temperature'], [(snap.global.ice * 100).toFixed(1) + ' %', 'Sea-ice cover'],
       [(snap.global.imbalance >= 0 ? '+' : '') + snap.global.imbalance.toFixed(1) + ' W/m²', 'Top-of-atmosphere imbalance'], [(pw / w).toFixed(2) + ' mm/d', 'Global precipitation'], [jet.toFixed(0) + ' m/s', 'Strongest jet-level wind']];
+    if (snap.ocean && snap.ocean.layers === 3) st.push([`${snap.ocean.t1.toFixed(1)} / ${snap.ocean.t2.toFixed(1)} / ${snap.ocean.t3.toFixed(1)} °C`, 'Ocean: mixed layer / thermocline / deep']);
     if (avg) {
       const ie = avg.last.iceEdge, f = (v) => v == null ? 'none' : Math.abs(v).toFixed(0) + '°';
       st.push([`${f(ie.SH)} S / ${f(ie.NH)} N`, 'Ice edge (last month)']);
