@@ -82,6 +82,17 @@
     // a deep layer holding the rest of Cl, joined by conduction landK. Snow (kg m-2 of water) builds where it rains
     // below freezing, whitens the ground (half-covered at snowRamp), sublimates, and must melt before the soil warms past 0 C
     ClTop: 8e5, landK: 2.5, snowRamp: 15, snowMax: 3000,
+    // ice sheets: snow deeper than snowFirn turns to land ice (m); the ice keeps a snow cover on itself, so it melts
+    // through the snow pack; it spreads downhill to neighbouring land over iceTau years and calves where it meets the
+    // sea; its surface height (bed + 0.7 of the thickness, the rest sinks into the mantle) feeds back on temperature
+    // and winds. iceAccel multiplies every thickness change so that sheets grow in model years, not millennia. 0 = off
+    iceAccel: 0, snowFirn: 1500, iceTau: 5000,
+    // plant cover that grows, dies back and spreads from neighbouring cells instead of following the climate at once.
+    // vegDyn multiplies its rates (0 = off); trees need vegTreeYr years to fill a cell, grass vegGrassYr
+    vegDyn: 0, vegTreeYr: 30, vegGrassYr: 3,
+    // carbon cycle: CO2 exchanged between air, plants and soil, the surface and deep ocean, volcanoes and rock weathering.
+    // carbon multiplies every flux (0 = off: CO2 stays where the slider puts it); emissions in Gt of carbon per year
+    carbon: 0, carbEmit: 0, carbVolc: 0.1, carbWeath: 1,
     snowAlb: 0.7, // how far full snow cover moves the land albedo toward albIce (trees and rough ground show through)
     // global energy fixer (as in CAM): the dynamical core does not conserve energy exactly, so the energy the model
     // gains or loses beyond the radiation at the top of the atmosphere is measured and removed as uniform heating of the air
@@ -179,8 +190,13 @@
         }
       }
     }
+    const iceH = new Float64Array(n), bed = new Float64Array(n), bedOff = new Float64Array(n), eIce = new Float64Array(n), elevUp = new Float64Array(n);
     function setElev(e) {
-      for (let k = 0; k < n; k++) elev[k] = e && geo[k] === 1 ? Math.max(0, e[k]) : 0;
+      for (let k = 0; k < n; k++) { if (geo[k] !== 1) iceH[k] = 0; bed[k] = e && geo[k] === 1 ? Math.max(0, e[k] - bedOff[k]) : 0; }
+      elevFromIce();
+    }
+    function elevFromIce() {
+      for (let k = 0; k < n; k++) { elev[k] = bed[k] + 0.7 * iceH[k]; elevUp[k] = elev[k]; }
       setThickness();
       for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
         const k = j * nlon + i, ip = j * nlon + (i + 1) % nlon, im = j * nlon + (i + nlon - 1) % nlon;
@@ -189,6 +205,7 @@
       }
     }
     setElev(elevIn);
+    let iceInit = false;
     const Co = p.mixedLayer * CW;
 
     // ---- state ---------------------------------------------------------------------
@@ -266,8 +283,13 @@
         const ta = cold ? p.startTa : st ? st.Ta[k] : 28 - 40 * s2;
         E[k] = cold ? -LF * Math.max(p.startIce, 0.5) : st ? st.E[k] : (ta > p.Tf ? Co * (ta - p.Tf) : -LF);
         Tl[k] = cold ? ta : st ? st.Tl[k] : ta;
+        if (p.iceAccel > 0 && geo[k] === LAND) { // cold highlands start as ice resting on a bed at sea level
+          if (st && st.iceH && isFinite(st.iceH[k])) { iceH[k] = st.iceH[k]; bedOff[k] = st.bedOff[k]; eIce[k] = st.eIce[k]; iceInit = true; }
+          else if (elev[k] > 800 && ta - 6.5e-3 * elev[k] < -18) { iceH[k] = elev[k] / 0.7; bedOff[k] = elev[k]; iceInit = true; }
+          bed[k] = Math.max(0, elev[k] - bedOff[k]);
+        }
         Td[k] = st && st.Td && isFinite(st.Td[k]) ? st.Td[k] : Tl[k];
-        snow[k] = geo[k] !== LAND ? 0 : st && st.snow && isFinite(st.snow[k]) ? st.snow[k] : Tl[k] < -2 ? 60 : 0;
+        snow[k] = geo[k] !== LAND ? 0 : st && st.snow && isFinite(st.snow[k]) ? st.snow[k] : iceH[k] > 0 ? p.snowFirn : Tl[k] < -2 ? 60 : 0;
         const th1 = (ta + 273.15) / (PI1 + p.sfcLapse * (1 - PI1));
         th[NB][k] = th1 + 0.05 * Math.sin(7 * i * dlam + 3 * j) + 0.05 * Math.cos(4 * i * dlam - j);
         if (CLASSIC) {
@@ -283,6 +305,7 @@
         }
         Ts[k] = geo[k] === LAND ? Tl[k] : (E[k] >= 0 ? p.Tf + E[k] / Co : Math.min(0, ta));
       }
+      if (iceInit) elevFromIce();
       if (bathyIn) bathy.set(bathyIn);
       buildDepth(); buildStack(); setLayers(true);
       for (let k = 0; k < n; k++) { Ss[k] = st && st.Ss && isFinite(st.Ss[k]) ? st.Ss[k] : p.ocSalt; iceP[k] = geo[k] !== LAND && E[k] < 0 ? -E[k] / LF : 0; }
@@ -621,8 +644,9 @@
       c.mu = diurnal ? Math.max(S / Math.max(solS, 1), 0.02) : muBar[j];
       let av = p.oceanAlb, an = p.oceanAlb;
       if (geo[k] === LAND) {
-        const b = BIOMES[p.vegFeedback && biome[k] > 1 ? biome[k] : 5], fs = p.snowAlb * snow[k] / (snow[k] + p.snowRamp);
-        av = b.vis + (ICEA.vis - b.vis) * fs; an = b.nir + (ICEA.nir - b.nir) * fs;
+        const b = BIOMES[p.vegFeedback && biome[k] > 1 ? biome[k] : 5], fs = p.snowAlb * snow[k] / (snow[k] + p.snowRamp), dv = p.vegDyn > 0 && p.vegFeedback && vegOn;
+        const bv = dv ? vegV[k] : b.vis, bn = dv ? vegN[k] : b.nir;
+        av = bv + (ICEA.vis - bv) * fs; an = bn + (ICEA.nir - bn) * fs;
       } else if (E[k] < 0) { const f = Math.min(1, -E[k] / LF / p.iceRamp); av += (ICEA.vis - av) * f; an += (ICEA.nir - an) * f; }
       else if (S > 0) { av = an = Math.min(0.4, p.oceanAlb * 0.5 + 0.02 / (c.mu + 0.1)); }
       c.albVis = av; c.albNir = an;
@@ -1011,6 +1035,7 @@
       // the deep-ocean fast-forward sharpens the density contrasts of the lower layers until these currents run away near the equator, so they rest while it is on
       if (MOC) { if (p.ocAccel > 1) { mocPsi.fill(0); oUd.fill(0); oVd.fill(0); for (let l = 0; l < NO; l++) { oUf[l].fill(0); oVf[l].fill(0); } } else oceanOverturn(dto); }
       saltFix();
+      if (p.iceAccel > 0) iceSheetStep(dto);
     }
     // Rain that falls on land returns to the sea as rivers, which are not followed: the salt the ocean holds is kept
     // constant by adding or removing fresh water in the mixed layer near the coasts (everywhere on a world without land).
@@ -1238,7 +1263,106 @@
         biome[k] = b;
         albL[k] = p.vegFeedback ? p.albLand + p.bioK * (fv * BIOMES[b].vis + (1 - fv) * BIOMES[b].nir - p.bioRef) : p.albLand;
       }
+      if (bioT >= yearSec && (p.vegDyn > 0 || p.carbon > 0)) slowLand(dtE);
     }
+    // ---- plant cover and the carbon cycle (see vegDyn and carbon) ------------------------------------
+    // Both wait for the first model year, when every cell has a climate; plants then start at the cover that climate
+    // supports and the carbon stores start in balance with the CO2 setting.
+    const POT_T = [0, 0, 0.05, 0.85, 0.85, 0.05, 0, 0.3, 0.9], POT_G = [0, 0, 0.6, 0.1, 0.1, 0.85, 0.08, 0.6, 0.08];
+    const vTree = F(), vGrass = F(), vegV = F(), vegN = F(), cLand = F(), nppF = F(), vNb = F(), cellA = F();
+    for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) cellA[j * nlon + i] = RE * RE * cosc[j] * dlam * dphi;
+    const GTC = 1e12, PPM_GT = 2.13 * p.psurf / 1e5 * (RE / 6.371e6) ** 2 / (G / 9.81); // kg of carbon in a Gt; Gt of carbon per ppm of CO2 in this atmosphere
+    const car = { on: false, atm: 0, surf: 0, deep: 0, surf0: 0, deep0: 0, sst0: 0, ppm0: 0, set: NaN, land: 0, npp: 0, resp: 0, sea: 0, weath: 0, volc: 0, emit: 0 };
+    let vegOn = false;
+    function meanSST() { let a = 0, w = 0; for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) { const k = j * nlon + i; if (geo[k] !== LAND && E[k] > 0) { a += cosc[j] * (p.Tf + E[k] / Co); w += cosc[j]; } } return w > 0 ? a / w : p.Tf; }
+    function slowLand(dts) {
+      const yr = dts / (365 * 86400), ppm = Math.max(p.co2, 1e-6) * 280, fert = Math.max(0, 1 + 0.4 * Math.log(ppm / 280)), DV = p.vegDyn > 0, fv = p.starFvis;
+      const first = !vegOn; vegOn = true;
+      if (DV) for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) { // plant cover of the four neighbours: where seeds come from
+        const k = j * nlon + i; let a = 0, c = 0;
+        for (let q = 0; q < 4; q++) { const jn = q === 2 ? j - 1 : q === 3 ? j + 1 : j; if (jn < 0 || jn >= nlat) continue; const kn = q === 0 ? j * nlon + (i + 1) % nlon : q === 1 ? j * nlon + (i + nlon - 1) % nlon : jn * nlon + i; if (geo[kn] === LAND) { a += vTree[kn]; c++; } }
+        vNb[k] = c ? a / c : 0;
+      }
+      let npp = 0, resp = 0, weath = 0, land = 0;
+      for (let k = 0; k < n; k++) {
+        if (geo[k] !== LAND) { vTree[k] = vGrass[k] = cLand[k] = nppF[k] = 0; continue; }
+        const b = biome[k], tm = bT[k], amp = 1.41 * Math.sqrt(Math.max(0, bT2[k] - tm * tm)), pr = bP[k], icy = iceH[k] > 10;
+        const pT = icy ? 0 : POT_T[b], pG = icy ? 0 : POT_G[b];
+        if (first || !DV) { vTree[k] = pT; vGrass[k] = pG; }
+        else {
+          const seed = Math.min(1, 0.02 + (vTree[k] + vNb[k]) / 0.2), rT = yr * p.vegDyn / p.vegTreeYr, rG = yr * p.vegDyn / p.vegGrassYr;
+          vTree[k] += (pT - vTree[k]) * Math.min(1, pT > vTree[k] ? rT * seed : 3 * rT);
+          const room = Math.min(1 - vTree[k], pG + Math.max(0, pT - vTree[k]) * 0.8); // grass holds the ground that trees have not reached yet
+          vGrass[k] += (room - vGrass[k]) * Math.min(1, rG);
+        }
+        const t = BIOMES[tm >= 18 ? 8 : tm - amp < -3 ? 3 : 4], g = BIOMES[tm + amp < 10 ? 2 : tm >= 18 ? 7 : 5], d = BIOMES[tm + amp < 10 ? 2 : 6], bare = Math.max(0, 1 - vTree[k] - vGrass[k]);
+        vegV[k] = vTree[k] * t.vis + vGrass[k] * g.vis + bare * d.vis; vegN[k] = vTree[k] * t.nir + vGrass[k] * g.nir + bare * d.nir;
+        if (DV && p.vegFeedback) albL[k] = p.albLand + p.bioK * (b === 1 ? fv * BIOMES[1].vis + (1 - fv) * BIOMES[1].nir : fv * vegV[k] + (1 - fv) * vegN[k]) - p.bioK * p.bioRef;
+        // growth (kg of carbon per m2 a year) and decay of the carbon held in plants and soil
+        const np = (vTree[k] + 0.5 * vGrass[k]) * Math.max(0, Math.min(1, (tm + 10) / 35)) * Math.min(1, pr / 3) * fert;
+        const tau = Math.max(5, Math.min(500, 35 * Math.pow(2, -(tm - 15) / 10)));
+        nppF[k] = np;
+        if (!car.on) cLand[k] = np * tau;
+        else if (p.carbon > 0) { const f = Math.min(1, yr * p.carbon / tau), r = cLand[k] * f; cLand[k] += np * tau * f - r; npp += np * tau * f * cellA[k]; resp += r * cellA[k]; }
+        land += cLand[k] * cellA[k];
+        // rock weathering: faster where it is warm, wet and CO2 is high; none under ice
+        if (!icy && tm > -10) weath += cellA[k] * Math.exp(0.09 * (tm - 15)) * Math.pow(Math.max(pr, 0) / 2, 0.65);
+      }
+      car.land = land / GTC;
+      if (!(p.carbon > 0)) { car.on = false; return; }
+      const sst = meanSST();
+      if (!car.on) { // stores in balance with the air's CO2 now
+        car.on = true; car.atm = ppm * PPM_GT; car.ppm0 = ppm; car.sst0 = sst; car.set = p.co2;
+        let oa = 0; for (let k = 0; k < n; k++) if (geo[k] !== LAND) oa += cellA[k];
+        car.surf0 = car.surf = 900 * oa / 3.6e14; car.deep0 = car.deep = 37000 * oa / 3.6e14; return;
+      }
+      if (p.co2 !== car.set) car.atm = Math.max(p.co2, 1e-6) * 280 * PPM_GT; // the CO2 slider was moved
+      const ya = yr * p.carbon;
+      car.npp = npp / GTC / ya; car.resp = resp / GTC / ya; car.atm += (resp - npp) / GTC;
+      car.weath = p.carbWeath * 0.1 * weath / 2.5e14 * Math.pow(ppm / 280, 0.3); car.volc = p.carbVolc; car.emit = p.carbEmit;
+      car.atm += (car.volc + car.emit - car.weath) * ya;
+      // sea: the surface water's CO2 pressure rises ten times faster than its carbon and 4% per degree; the deep ocean follows over centuries
+      if (car.surf0 > 0) {
+        const ns = Math.max(1, Math.ceil(ya / 0.2)), h = ya / ns; let sea = 0;
+        for (let s = 0; s < ns; s++) {
+          const pa = car.atm / PPM_GT, po = car.ppm0 * Math.pow(car.surf / car.surf0, 10) * Math.exp(0.0423 * (sst - car.sst0));
+          const cap = 1 / (1 / PPM_GT + 10 * po / Math.max(car.surf, 1)); // Gt per ppm of difference that closes it: never overshoot
+          const f = Math.max(-0.9 * car.atm, Math.min(0.9 * cap * (pa - po), 0.12 * car.surf0 / 900 * (pa - po) * h));
+          const m = (car.surf / car.surf0 - car.deep / car.deep0) * car.surf0 * Math.min(0.5, h / 25);
+          car.atm -= f; car.surf += f - m; car.deep += m; sea += f;
+        }
+        car.sea = sea / ya;
+      }
+      car.atm = Math.max(car.atm, 0.01 * PPM_GT);
+      p.co2 = car.set = car.atm / PPM_GT / 280;
+    }
+    // ---- ice sheets (see iceAccel) -----------------------------------------------------------------
+    const iceD = new Float64Array(n);
+    function iceSheetStep(dts) {
+      const acc = p.iceAccel, RI = 917, fr = Math.min(0.1, dts * acc / (p.iceTau * 365 * 86400)), top = 0.2 * p.snowFirn;
+      let ch = 0;
+      for (let k = 0; k < n; k++) {
+        if (geo[k] !== LAND) continue;
+        if (snow[k] > p.snowFirn) { const x = snow[k] - p.snowFirn; snow[k] = p.snowFirn; iceH[k] += acc * x / RI; eIce[k] -= LF_W * x; }
+        else if (iceH[k] > 0 && snow[k] < top) { const d = Math.min(top - snow[k], iceH[k] * RI / acc); snow[k] += d; iceH[k] = Math.max(0, iceH[k] - acc * d / RI); eIce[k] += LF_W * d; }
+      }
+      iceD.fill(0);
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i; if (!(iceH[k] > 0)) continue;
+        const s0 = bed[k] + 0.7 * iceH[k]; let out = 0;
+        for (let q = 0; q < 4; q++) {
+          const jn = q === 2 ? j - 1 : q === 3 ? j + 1 : j; if (jn < 0 || jn >= nlat) continue;
+          const kn = q === 0 ? j * nlon + (i + 1) % nlon : q === 1 ? j * nlon + (i + nlon - 1) % nlon : jn * nlon + i;
+          const sn = geo[kn] === LAND ? bed[kn] + 0.7 * iceH[kn] : 0; if (sn >= s0) continue;
+          const mv = Math.min(0.2 * iceH[k] - out, fr * (s0 - sn)); if (!(mv > 0)) continue;
+          out += mv; if (geo[kn] === LAND) iceD[kn] += mv * cosc[j] / cosc[jn]; // into the sea: calved and lost
+        }
+        iceD[k] -= out;
+      }
+      for (let k = 0; k < n; k++) { iceH[k] += iceD[k]; ch = Math.max(ch, Math.abs(bed[k] + 0.7 * iceH[k] - elevUp[k])); }
+      if (ch > 50 && !p.iceNoElev) { elevFromIce(); stRev++; }
+    }
+    function iceVolume() { let v = 0; for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) v += iceH[j * nlon + i] * RE * RE * cosc[j] * dlam * dphi; return v; } // m3
     function accumulate() {
       bioUpdate();
       acc.n++;
@@ -1320,7 +1444,7 @@
             const uc = 0.5 * (u[l][k] + u[l][ip]), vc = 0.5 * (v[l][k] + v[l][k + nlon]);
             r += MASS * (CP * th[l][k] * PI[l] + LV * (CLASSIC ? (l === NB ? q[k] : 0) : qL[l][k]) + 0.5 * (uc * uc + vc * vc));
           }
-          if (geo[k] === LAND) r += CT * Tl[k] + CD * Td[k] - LF_W * snow[k]; else { r += E[k]; for (let m = 0; m < nz[k]; m++) r += cw * hL[m][k] * To[m][k]; }
+          if (geo[k] === LAND) r += CT * Tl[k] + CD * Td[k] - LF_W * snow[k] + eIce[k]; else { r += E[k]; for (let m = 0; m < nz[k]; m++) r += cw * hL[m][k] * To[m][k]; }
         }
         e += r * cosc[j]; w += cosc[j] * nlon;
       }
@@ -1421,7 +1545,8 @@
         time, year: time / yearSec, bad, orb: Object.assign({}, orb), global: { Ta: gT / gW, ice: gI / gW, imbalance: gImb / gW },
         Ts: f32(Ts), Ta: f32(TaC), ul, vl, uu, vu, uc, vc, ice, z, psa, sol: f32(sol2), t500, precip: pr, q: Float32Array.from(q, x => x * 1000),
         to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, depth: f32(depth), sss: OCN ? f32(Ss) : null, ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(), gasF, fix: { rate: fix.rate, leak: fix.leak },
-        cloud: f32(cloud), soil: Float32Array.from(Wsoil, x => x / p.soilMax), snow: f32(snow), Td: f32(Td)
+        cloud: f32(cloud), soil: Float32Array.from(Wsoil, x => x / p.soilMax), snow: f32(snow), Td: f32(Td), iceH: p.iceAccel > 0 ? f32(iceH) : null, iceVol: p.iceAccel > 0 ? iceVolume() : null, tree: p.vegDyn > 0 && vegOn ? f32(vTree) : null, grass: p.vegDyn > 0 && vegOn ? f32(vGrass) : null, cLand: vegOn ? f32(cLand) : null,
+        carbon: car.on ? { ppm: car.atm / PPM_GT, atm: car.atm, land: car.land, surf: car.surf, deep: car.deep, npp: car.npp, resp: car.resp, sea: car.sea, weath: car.weath, volc: car.volc, emit: car.emit } : null, elev: f32(elev)
       };
     }
     // temperature of one lower layer as a map (l < 0: the water at the sea floor); columns too shallow for it show the layer above
@@ -1535,7 +1660,7 @@
       hydro(); accumulate();
       nstep += m; time += m * dt; acc.t += m * dt;
     }
-    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, Td, snow, uo, vo, ho, D, To, Ss, So, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
+    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, Td, snow, iceH, bedOff, eIce, vTree, vGrass, cLand, car, uo, vo, ho, D, To, Ss, So, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
       gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC, Td, snow }, rad: { on: BAND, every: radEvery, nr: NR, ray: p.rayScale, mw: 287 / RD, pre: gpuRadPre, cpu: { step: radStep, H: radH, sw: radSw, l0: radL0, kl: radKl, wBar }, G, o3: radIn && radIn.o3, sfrac: radIn && radIn.sfrac, aer: radIn && radIn.aer }, fixed: { rAv, rAn, rMu, geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
       // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
       dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, EPS, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };

@@ -103,7 +103,11 @@
     biome: { name: 'BIOME · Vegetation zones (settle after one model year)', unit: '', min: 0, max: 8, cm: 'biome', land: true, get: s => s.biome },
     alb: { name: 'ALBEDO · Share of sunlight reflected to space', unit: '', min: 0, max: 0.8, cm: 'gray', get: s => s.alb },
     sol: { name: 'SOLIN · Sunlight reaching the planet', unit: 'W/m²', min: 0, max: 1400, cm: 'speed', get: s => s.sol },
-    elev: { name: 'PHIS · Terrain height', unit: 'm', min: 0, max: 8000, cm: 'soil', land: true, get: () => elev },
+    elev: { name: 'PHIS · Terrain height', unit: 'm', min: 0, max: 8000, cm: 'soil', land: true, get: s => (s && s.elev) || elev },
+    tree: { name: 'Tree cover (needs Plant cover: grows and spreads)', unit: '%', min: 0, max: 100, cm: 'soil', land: true, get: s => s.tree && (s.treeP || (s.treeP = Float32Array.from(s.tree, x => x * 100))) },
+    grass: { name: 'Grass and shrub cover (needs Plant cover: grows and spreads)', unit: '%', min: 0, max: 100, cm: 'soil', land: true, get: s => s.grass && (s.grassP || (s.grassP = Float32Array.from(s.grass, x => x * 100))) },
+    cland: { name: 'Carbon in plants and soil (after one model year)', unit: 'kg/m²', min: 0, max: 40, cm: 'soil', land: true, get: s => s.cLand },
+    icesheet: { name: 'Ice-sheet thickness', unit: 'm', min: 0, max: 4000, cm: 'gray', land: true, get: s => s.iceH },
     wl: { name: 'UBOT/VBOT · Surface wind speed', unit: 'm/s', min: 0, max: 20, cm: 'speed', get: s => s.wl || (s.wl = mag(s.ul, s.vl)) },
     wu: { name: 'U250/V250 · Jet-level wind speed (250 hPa)', unit: 'm/s', min: 0, max: 60, cm: 'speed', get: s => s.wu || (s.wu = mag(s.uu, s.vu)) },
     oc: { name: 'Ocean current speed', unit: 'cm/s', min: 0, max: 4, cm: 'speed', ocean: true, get: s => s.wo || (s.wo = Float32Array.from(mag(s.uc, s.vc), x => x * 100)) },
@@ -359,7 +363,7 @@
   const GASES = { air: [1004, 287, 1], n2: [1040, 296.8, 1.05], co2: [844, 188.9, 2.6], h2: [14300, 4124, 0.23], he: [12000, 3600, 0.2] }; // cp, R (J/kg/K), Rayleigh scattering per molecule relative to air
   function baseParams() {
     const gs = GASES[$('gas').value];
-    return { dayNight: $('dayNight').checked, cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocMoc: +$('ocMoc').value, ocSalt: +$('ocSalt').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
+    return { dayNight: $('dayNight').checked, cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocMoc: +$('ocMoc').value, ocSalt: +$('ocSalt').value, iceAccel: +$('iceAccel').value, vegDyn: +$('vegDyn').value, carbon: +$('carbon').value, carbEmit: +$('carbEmit').value, carbVolc: +$('carbVolc').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
       radius: 6.371e6 * +$('radius').value, gravity: 9.81 * +$('gravity').value, rotDays: rotDays(), locked: $('locked').checked, yearDays: yearDays(), ecc: +$('ecc').value, psurf: 1e5 * Math.pow(2, +$('psurf').value), geoFlux: +$('geo').value, peri: +$('peri').value, fixSeason: $('season').value === '' ? null : +$('season').value,
       oblAmp: +$('oblAmp').value, oblPeriodYr: +$('oblPer').value, rotEnd: $('rotRamp').checked && !$('locked').checked ? Math.pow(2, +$('rotEnd').value) * 0.99727 : null, rotRampYr: +$('rotYr').value,
       startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
@@ -379,7 +383,7 @@
   }
   let restartTimer = 0;
   const restartSoon = () => { clearTimeout(restartTimer); restartTimer = setTimeout(start, 500); };
-  $('rad').onchange = () => { radNote(); restartSoon(); }; $('aer').onchange = restartSoon; $('ocLayers').onchange = restartSoon; $('ocMoc').onchange = restartSoon; $('ocSalt').onchange = restartSoon; radNote();
+  $('rad').onchange = () => { radNote(); restartSoon(); }; $('aer').onchange = restartSoon; $('iceAccel').onchange = restartSoon; $('vegDyn').onchange = restartSoon; $('carbon').onchange = restartSoon; for (const id of ['carbEmit', 'carbVolc']) $(id).onchange = () => { if (worker) worker.postMessage({ cmd: 'params', params: { [id]: +$(id).value } }); }; $('ocLayers').onchange = restartSoon; $('ocMoc').onchange = restartSoon; $('ocSalt').onchange = restartSoon; radNote();
   $('star').onchange = () => { starNote(); restartSoon(); }; $('veg').onchange = restartSoon; starNote();
   function setPlanet(pl) {
     const P = Object.assign({}, TR.EARTH, pl);
@@ -430,7 +434,7 @@
   $('locked').onchange = () => { $('rotO').textContent = fmt.rot(); restartSoon(); };
   for (const id of Object.keys(fmt)) {
     const el = $(id), o = $(id + 'O'), up = () => { o.textContent = fmt[id](el.value); };
-    el.addEventListener('input', () => { up(); if (LIVE[id]) { const p = params(); worker.postMessage({ cmd: 'params', params: { co2: p.co2, S0: p.S0, obliquity: p.obliquity, oht: p.oht } }); } else if (PLANET[id]) restartSoon(); }); up();
+    el.addEventListener('input', () => { up(); if (LIVE[id]) { const p = params(); worker.postMessage({ cmd: 'params', params: Object.assign({ S0: p.S0, obliquity: p.obliquity, oht: p.oht }, id === 'co2' ? { co2: p.co2 } : {}) }); } else if (PLANET[id]) restartSoon(); }); up();
   }
   sel.onchange = () => { loadPreset(sel.value); start(); };
   $('play').onclick = () => { paused = !paused; $('play').textContent = paused ? 'Run' : 'Pause'; worker.postMessage({ cmd: 'pause', value: paused }); };
@@ -482,7 +486,7 @@
   const DKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];
   function record(m, perYr) {
     const g = m.global, o = snap && snap.ocean, yr = snap ? snap.year : rec.length / perYr;
-    rec.push([yr, g.Ta, g.ice * 100, g.ASR, g.OLR, g.imbalance, g.albedo, g.P, o ? o.t1 : NaN, o && o.t2 != null ? o.t2 : NaN, o && o.t3 != null ? o.t3 : NaN]);
+    rec.push([yr, g.Ta, g.ice * 100, g.ASR, g.OLR, g.imbalance, g.albedo, g.P, o ? o.t1 : NaN, o && o.t2 != null ? o.t2 : NaN, o && o.t3 != null ? o.t3 : NaN, snap && snap.carbon ? snap.carbon.ppm : NaN, snap && snap.carbon ? snap.carbon.land : NaN, snap && snap.iceVol != null ? snap.iceVol / 1e15 : NaN]);
     if (rec.length > 20000) rec.splice(0, rec.length - 20000);
     if (!decAcc) { decAcc = { n: 0, y0: yr - 1 / perYr, s: {} }; for (const k of DKEYS) decAcc.s[k] = new Float64Array(m[k].length); decAcc.Ta = 0; decAcc.ice = 0; }
     for (const k of DKEYS) for (let j = 0; j < m[k].length; j++) decAcc.s[k][j] += m[k][j];
@@ -720,6 +724,11 @@
       const o = snap.ocean, d = o.t3 != null;
       st.push([`${o.t1.toFixed(1)} / ${o.t2.toFixed(1)}${d ? ' / ' + o.t3.toFixed(1) : ''} °C`, `Ocean: mixed layer / ${d ? `to ${Math.round(o.thermoZ)} m / below` : 'below'}`]);
       if (snap.snow) { const nl = Math.round(Math.sqrt(geo.length / 2)), no = 2 * nl; let a = 0, w = 0, m = 0; for (let j = 0; j < nl; j++) { const c = Math.cos((j + 0.5 - nl / 2) * Math.PI / nl); for (let i = 0; i < no; i++) { const k = j * no + i; if (geo[k] !== 1) continue; w += c; if (snap.snow[k] > 15) a += c; if (snap.snow[k] > m) m = snap.snow[k]; } } if (w > 0) st.push([`${(100 * a / w).toFixed(0)} % / ${(m / 3).toFixed(0)} cm`, 'Snow: share of land covered (deeper than 5 cm) / deepest']); }
+      if (snap.iceVol != null) st.push([`${(snap.iceVol / 1e15).toFixed(1)} M km³`, 'Ice sheets: volume of land ice (Earth today: about 30)']);
+      if (snap.carbon) { const c = snap.carbon, f = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(Math.abs(x) < 10 ? 2 : 0);
+        st.push([`${c.ppm.toFixed(c.ppm < 100 ? 1 : 0)} ppm`, 'Carbon cycle: CO₂ in the air']);
+        st.push([`${c.atm.toFixed(0)} / ${c.land.toFixed(0)} / ${(c.surf + c.deep).toFixed(0)} Gt`, 'Carbon held: air / plants and soil / ocean']);
+        st.push([`${f(c.resp - c.npp)} / ${f(-c.sea)} / ${f(c.volc + c.emit - c.weath)}`, 'Carbon into the air (Gt a year): from land / from sea / volcanoes and emissions minus rock weathering']); }
       if (snap.sss) { let lo = Infinity, hi = -Infinity; for (let k = 0; k < snap.sss.length; k++) if (geo[k] !== 1 && snap.to2 && snap.depth[k] > 0) { const v = snap.sss[k]; if (v < lo) lo = v; if (v > hi) hi = v; } if (hi >= lo) st.push([`${lo.toFixed(1)} to ${hi.toFixed(1)} g/kg`, 'Sea-surface salinity: freshest to saltiest']); }
       st.push([`${Math.round(o.meanDepth).toLocaleString()} m`, `Mean ocean depth (${o.layers} layers)`]);
     }
@@ -759,7 +768,7 @@
   };
   $('rec').onclick = () => {
     if (!rec.length) { $('status').textContent = 'The long-run record starts after the first averaging period.'; return; }
-    const rows = ['year,Tair_C,sea_ice_pct,ASR_Wm2,OLR_Wm2,imbalance_Wm2,albedo,precip_mmday,ocean_mixed_layer_C,ocean_upper_C,ocean_deep_C'];
+    const rows = ['year,Tair_C,sea_ice_pct,ASR_Wm2,OLR_Wm2,imbalance_Wm2,albedo,precip_mmday,ocean_mixed_layer_C,ocean_upper_C,ocean_deep_C,CO2_ppm,land_carbon_Gt,land_ice_Mkm3'];
     for (const r of rec) rows.push(r.map(v => isFinite(v) ? +(+v).toFixed(4) : '').join(','));
     download(`climate_${presetKey}_record.csv`, rows.join('\n'), 'text/csv');
   };

@@ -69,8 +69,28 @@ simplified, resolution is coarse, and runs are short.
   shown at 300 kg/m3). Snow whitens the ground (half covered at 15 kg/m2, reaching 70% of the way to the ice albedo), sublimates, and has to
   melt before the soil can warm past 0 °C; meltwater feeds the soil. Its freezing and melting heat
   are exchanged with the ground, so the energy budget still closes. Limits: one snow layer with no
-  ageing, insulation or drifting; snow deeper than 3,000 kg/m2 is discarded (no ice sheets yet);
+  ageing, insulation or drifting; snow deeper than 3,000 kg/m2 is discarded unless ice sheets are on;
   no snow on sea ice; rain or snow is decided by the surface air temperature alone.
+- **Slow components** (all off by default, all computed on the CPU between GPU chunks):
+  - *Ice sheets* (`iceAccel`): snow above 1,500 kg/m2 turns to ice; ice moves to lower neighbouring
+    land at a rate set by the surface slope (`iceTau`), is lost where it reaches the sea, and feeds
+    the snow pack where that melts. The surface rises by 70% of the thickness (the bed sinks by the
+    rest), which changes temperature and winds. Land that starts cold and high starts as ice.
+    The faster settings multiply every thickness change. Limits: not a flow law; no ice shelves, no
+    basal sliding, no delayed bed response; sea level and ocean salt do not change; accumulation
+    and flow are not tuned, so Modern Earth's ice volume drifts (see the stats tile).
+  - *Plant cover* (`vegDyn`): each land cell has a tree share and a grass share that grow toward
+    what its vegetation zone supports (grass about 3 years, trees about 30 and only with seed from
+    the cell or a neighbour) and die back three times faster. The mix sets the land albedo.
+    Limits: albedo only; plants do not change evaporation or roughness; no fire or competition.
+  - *Carbon cycle* (`carbon`): four stores (air, plants and soil per cell, surface ocean, deep
+    ocean). Plant growth rises with cover, warmth, rain and CO2; decay doubles per 10 °C. The sea
+    takes up CO2 with a buffer factor of 10 and a 4% per °C solubility loss, and passes it to the
+    deep ocean over centuries. Volcanoes add CO2 and rock weathering on warm, wet, ice-free land
+    removes it, so continents decide where CO2 settles over millions of years. Emissions are a
+    control. It starts in balance with the CO2 slider after the first model year. Limits: global
+    ocean boxes that ignore the model's own circulation; weathering is scaled so Modern Earth
+    balances 0.1 Gt of carbon a year; no methane, permafrost or carbonate chemistry.
 - **Weather and climate runs**: "Day-night cycle" resolves the Sun crossing the sky on fast rotators
   too (otherwise sunlight is averaged over the day; tidally locked and slow rotators always resolve
   it). The thin top soil layer follows the daily cycle,
