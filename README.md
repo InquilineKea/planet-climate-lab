@@ -94,6 +94,17 @@ simplified, resolution is coarse, and runs are short.
   so the overturning is symmetric about the equator (no Atlantic-style cross-equatorial cell), there
   is no depth-mean (barotropic) flow, and the currents are switched off while the deep-ocean
   fast-forward is above 1x (they run away near the equator there). `tools/moc.js` checks them.
+- **Salinity**: every ocean layer carries salt (`ocSalt`, default 35 g/kg; 0 is fresh water). At the
+  surface, evaporation concentrates it and rain dilutes it; growing sea ice leaves salt behind and
+  melting ice freshens the water. Salt is mixed, upwelled, convected and carried by the deep
+  currents exactly like heat. Density is `rho(T, S)` (quadratic in temperature, linear in salt,
+  `ocSaltBeta`), and it replaces temperature alone in three places: the pressure that drives the
+  deep currents, sinking from the mixed layer (now also under ice), and overturning between deeper
+  layers. Rivers are not followed: the ocean's total salt is held constant by adding or removing
+  fresh water near the coasts. Views: layer "Sea-surface salinity", section "Ocean salinity against
+  depth", and a stats tile. Not included: salt carried by the wind-driven mixed-layer currents, the
+  effect of salt on the freezing point, and sea-ice drift (which is what exports fresh water in the
+  real ocean).
 - **Score against observations** (Modern Earth only): the stats tiles show the bias, RMS error and
   pattern correlation of annual-mean surface air temperature and precipitation, sea-ice extent by
   hemisphere and the jets, against 1991-2020 climatologies (NCEP/NCAR Reanalysis 1 temperature and

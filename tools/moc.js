@@ -21,6 +21,12 @@ for (let y = 0; y < years * 4; y++) {
   let mx = 0, mn = 0, at = '', an = ''; if (oz.psi) for (let l = 0; l < oz.layers - 1; l++) for (let j = 0; j < nlat - 1; j++) { const v = oz.psi[l * (nlat - 1) + j], w = `${(-90 + (j + 1) * 180 / nlat).toFixed(0)}/${oz.z[l + 1].toFixed(0)}m`; if (v > mx) { mx = v; at = w; } if (v < mn) { mn = v; an = w; } }
   let sp = 0; if (s.ud) for (let k = 0; k < s.ud.length; k++) sp = Math.max(sp, Math.hypot(s.ud[k], s.vd[k]));
   let bad = 0; for (const v of s.to3) if (!isFinite(v) || v < -5 || v > 40) bad++;
+  { // salinity: surface range, surface zonal mean every 30 degrees, volume mean
+    const S = oz.S, st = g.state, z = []; let lo = 99, hi = 0, sS = 0, sV = 0;
+    for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) { const k = j * nlon + i; if (!st.nz[k]) continue; const w = Math.cos((-90 + (j + 0.5) * 180 / nlat) * Math.PI / 180); lo = Math.min(lo, st.Ss[k]); hi = Math.max(hi, st.Ss[k]); sS += w * 50 * st.Ss[k]; sV += w * 50; for (let l = 0; l < st.nz[k]; l++) { sS += w * st.hL[l][k] * st.So[l][k]; sV += w * st.hL[l][k]; } }
+    for (let j = 0; j < nlat; j += Math.round(nlat / 9)) z.push(isFinite(S[j]) ? S[j].toFixed(1) : '-');
+    console.log(`   salinity: surface ${lo.toFixed(2)} to ${hi.toFixed(2)}, by latitude S to N ${z.join(' ')}, bottom ${z.length ? Array.from({ length: 5 }, (_, q) => { const v = S[(oz.layers - 1) * nlat + Math.round((q + 0.5) * nlat / 5)]; return isFinite(v) ? v.toFixed(2) : '-'; }).join(' ') : ''}, volume mean ${(sS / sV).toFixed(4)}`);
+  }
   const m = g.means(); let ho = 0; for (const v of m.HO || []) ho = Math.max(ho, Math.abs(v)); g.resetAcc();
   console.log(`day ${(y + 1) * 91}: Ta ${s.global.Ta.toFixed(2)} ice ${(100 * s.global.ice).toFixed(1)}% | ocean T ${o.t1.toFixed(2)} / ${o.t2.toFixed(2)} / ${o.t3.toFixed(2)} | psi max ${mx.toFixed(1)} Sv (${at}) min ${mn.toFixed(1)} (${an}) | deep speed max ${(100 * sp).toFixed(1)} cm/s | peak ocean heat transport ${ho.toFixed(2)} PW | bad ${bad} unstable ${s.bad}`);
 }

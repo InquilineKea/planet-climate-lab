@@ -110,6 +110,7 @@
     depth: { name: 'Sea-floor depth', unit: 'm', min: 0, max: 6000, cm: 'vapor', ocean: true, get: s => s.depth },
     to2: { name: 'Thermocline temperature (upper ocean under the mixed layer)', unit: '°C', min: -2, max: 24, cm: 'thermal', ocean: true, get: s => s.to2 },
     to3: { name: 'Bottom-water temperature (at the sea floor)', unit: '°C', min: -2, max: 10, cm: 'thermal', ocean: true, get: s => s.to3 },
+    sss: { name: 'Sea-surface salinity', unit: 'g/kg', min: 31, max: 39, cm: 'vapor', ocean: true, get: s => s.sss },
     wup: { name: 'Ocean upwelling (+) and downwelling (−)', unit: 'cm/day', min: -20, max: 20, cm: 'div', ocean: true, get: s => s.ocUp && (s.wup || (s.wup = Float32Array.from(s.ocUp, x => x * 100))) },
     soil: { name: 'SOILW · Soil moisture', unit: 'fraction', min: 0, max: 1, cm: 'soil', land: true, get: s => s.soil },
     geo: { name: 'Geography only', unit: '', min: 0, max: 1, cm: 'gray', get: () => null }
@@ -356,7 +357,7 @@
   const GASES = { air: [1004, 287, 1], n2: [1040, 296.8, 1.05], co2: [844, 188.9, 2.6], h2: [14300, 4124, 0.23], he: [12000, 3600, 0.2] }; // cp, R (J/kg/K), Rayleigh scattering per molecule relative to air
   function baseParams() {
     const gs = GASES[$('gas').value];
-    return { dayNight: $('dayNight').checked, cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocMoc: +$('ocMoc').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
+    return { dayNight: $('dayNight').checked, cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocMoc: +$('ocMoc').value, ocSalt: +$('ocSalt').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
       radius: 6.371e6 * +$('radius').value, gravity: 9.81 * +$('gravity').value, rotDays: rotDays(), locked: $('locked').checked, yearDays: yearDays(), ecc: +$('ecc').value, psurf: 1e5 * Math.pow(2, +$('psurf').value), geoFlux: +$('geo').value, peri: +$('peri').value, fixSeason: $('season').value === '' ? null : +$('season').value,
       oblAmp: +$('oblAmp').value, oblPeriodYr: +$('oblPer').value, rotEnd: $('rotRamp').checked && !$('locked').checked ? Math.pow(2, +$('rotEnd').value) * 0.99727 : null, rotRampYr: +$('rotYr').value,
       startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
@@ -376,7 +377,7 @@
   }
   let restartTimer = 0;
   const restartSoon = () => { clearTimeout(restartTimer); restartTimer = setTimeout(start, 500); };
-  $('rad').onchange = () => { radNote(); restartSoon(); }; $('aer').onchange = restartSoon; $('ocLayers').onchange = restartSoon; $('ocMoc').onchange = restartSoon; radNote();
+  $('rad').onchange = () => { radNote(); restartSoon(); }; $('aer').onchange = restartSoon; $('ocLayers').onchange = restartSoon; $('ocMoc').onchange = restartSoon; $('ocSalt').onchange = restartSoon; radNote();
   $('star').onchange = () => { starNote(); restartSoon(); }; $('veg').onchange = restartSoon; starNote();
   function setPlanet(pl) {
     const P = Object.assign({}, TR.EARTH, pl);
@@ -601,13 +602,13 @@
       g.textAlign = 'center'; for (let v = -60; v <= 60; v += 30) g.fillText(v === 0 ? 'Eq' : Math.abs(v) + (v < 0 ? '°S' : '°N'), ml + (v + 90) / 180 * pw, H - 5);
       return;
     }
-    if (key === 'xOc') { // zonal-mean ocean temperature of the latest state; depth axis stretched near the surface
-      const oz = snap && snap.ocZ;
-      if (!oz) { $('secRange').textContent = ''; g.textAlign = 'center'; g.fillText('needs more than one ocean layer', ml + pw / 2, mt + ph / 2); return; }
+    if (key === 'xOc' || key === 'xOcS') { // zonal-mean ocean temperature or salinity of the latest state; depth axis stretched near the surface
+      const oz = snap && snap.ocZ, sal = key === 'xOcS', F = oz && (sal ? oz.S : oz.T);
+      if (!F) { $('secRange').textContent = ''; g.textAlign = 'center'; g.fillText('needs more than one ocean layer', ml + pw / 2, mt + ph / 2); return; }
       const zb = oz.z[oz.layers], yz = (z) => mt + ph * Math.sqrt(z / zb); let lo = Infinity, hi = -Infinity;
-      for (const v of oz.T) if (isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
-      if (hi - lo < 1e-9) hi = lo + 1; $('secRange').textContent = `(${+lo.toFixed(1)} to ${+hi.toFixed(1)})`;
-      for (let l = 0; l < oz.layers; l++) for (let j = 0; j < NLAT; j++) { const v = oz.T[l * NLAT + j]; if (!isFinite(v)) continue; g.fillStyle = ramp('thermal', (v - lo) / (hi - lo)); g.fillRect(ml + j * pw / NLAT, yz(oz.z[l]), pw / NLAT + 0.6, yz(oz.z[l + 1]) - yz(oz.z[l]) + 0.6); }
+      for (const v of F) if (isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+      if (hi - lo < 1e-9) hi = lo + 1; $('secRange').textContent = `(${+lo.toFixed(sal ? 2 : 1)} to ${+hi.toFixed(sal ? 2 : 1)})`;
+      for (let l = 0; l < oz.layers; l++) for (let j = 0; j < NLAT; j++) { const v = F[l * NLAT + j]; if (!isFinite(v)) continue; g.fillStyle = ramp(sal ? 'vapor' : 'thermal', (v - lo) / (hi - lo)); g.fillRect(ml + j * pw / NLAT, yz(oz.z[l]), pw / NLAT + 0.6, yz(oz.z[l + 1]) - yz(oz.z[l]) + 0.6); }
       g.fillStyle = '#8696aa'; g.textAlign = 'right';
       for (const z of [0, 100, 500, 1000, 2000, 4000, 8000]) if (z <= zb) g.fillText(z + (z === 0 ? ' m' : ''), ml - 4, yz(z) + (z === 0 ? 8 : 3));
       g.textAlign = 'center'; for (let v = -60; v <= 60; v += 30) g.fillText(v === 0 ? 'Eq' : Math.abs(v) + (v < 0 ? '°S' : '°N'), ml + (v + 90) / 180 * pw, H - 5);
@@ -716,6 +717,7 @@
     if (snap.ocean && snap.ocean.layers > 1) {
       const o = snap.ocean, d = o.t3 != null;
       st.push([`${o.t1.toFixed(1)} / ${o.t2.toFixed(1)}${d ? ' / ' + o.t3.toFixed(1) : ''} °C`, `Ocean: mixed layer / ${d ? `to ${Math.round(o.thermoZ)} m / below` : 'below'}`]);
+      if (snap.sss) { let lo = Infinity, hi = -Infinity; for (let k = 0; k < snap.sss.length; k++) if (geo[k] !== 1 && snap.to2 && snap.depth[k] > 0) { const v = snap.sss[k]; if (v < lo) lo = v; if (v > hi) hi = v; } if (hi >= lo) st.push([`${lo.toFixed(1)} to ${hi.toFixed(1)} g/kg`, 'Sea-surface salinity: freshest to saltiest']); }
       st.push([`${Math.round(o.meanDepth).toLocaleString()} m`, `Mean ocean depth (${o.layers} layers)`]);
     }
     if (avg) {
