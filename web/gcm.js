@@ -11,7 +11,7 @@
   const DEG = Math.PI / 180, RE_EARTH = 6.371e6, CP = 1004, RD = 287, RV = 461.5, LV = 2.5e6;
   const KAP = RD / CP;
   const PIC0 = Math.pow(0.25, KAP), PIC1 = Math.pow(0.75, KAP); // Exner function at 250 and 750 hPa (reference for the minimum stratification)
-  const LF = 3.0e8, CW = 4.1e6, RHO_W = 1025;
+  const LF = 3.0e8, CW = 4.1e6, RHO_W = 1025; const LF_W = 3.34e5; // J per kg of snow
   const OCEAN = 0, LAND = 1;
 
   const GDEFAULTS = {
@@ -78,7 +78,11 @@
     // its Rayleigh scattering relative to air. Its own greenhouse absorption is not modelled
     cpAir: 1004, rAir: 287, rayScale: 1,
     dayNight: false,     // resolve day and night even on a fast rotator (otherwise sunlight is averaged over the day)
-    ClDay: 8e5,          // J m-2 K-1, land heat capacity used with dayNight: the 0.4 m of soil that follows the daily cycle
+    // land is two layers: a thin top layer (ClTop, about 0.4 m of soil) that follows the daily cycle and weather, over
+    // a deep layer holding the rest of Cl, joined by conduction landK. Snow (kg m-2 of water) builds where it rains
+    // below freezing, whitens the ground (half-covered at snowRamp), sublimates, and must melt before the soil warms past 0 C
+    ClTop: 8e5, landK: 2.5, snowRamp: 15, snowMax: 3000,
+    snowAlb: 0.7, // how far full snow cover moves the land albedo toward albIce (trees and rough ground show through)
     // global energy fixer (as in CAM): the dynamical core does not conserve energy exactly, so the energy the model
     // gains or loses beyond the radiation at the top of the atmosphere is measured and removed as uniform heating of the air
     energyFix: 1, fixDays: 2, fixCloseDays: 10, // averaging time of the measured leak; time over which an accumulated error is paid back
@@ -130,7 +134,7 @@
     const PIC0 = Math.pow(0.25, KAP), PIC1 = Math.pow(0.75, KAP);
     const qsat = (T, pp) => { const es = 610.78 * Math.exp(17.27 * (T - 273.15) / (T - 35.85)); return Math.min(0.3, EPS * es / Math.max(pp - (1 - EPS) * es, 1)); };
     p.cExt *= GASC;
-    if (p.dayNight) p.Cl = Math.min(p.Cl, p.ClDay);
+    const CT = Math.min(p.ClTop, 0.5 * p.Cl), CD = p.Cl - CT;
     const NL = Math.max(2, 2 * Math.round(p.nlev / 2)), NB = NL - 1, CLASSIC = NL === 2;
     const RE = p.radius, G = p.gravity, PS = p.psurf, MASS = PS / (G * NL), RHO_A = 1.2 * PS / 1e5; // MASS: mass of one level
     const sig = new Float64Array(NL), PI = new Float64Array(NL), PIh = new Float64Array(NL), wLo = new Float64Array(NL), wHi = new Float64Array(NL);
@@ -191,7 +195,7 @@
     const F = () => new Float64Array(n), FV = () => new Float64Array(nv);
     const LV_ = (f) => Array.from({ length: NL }, f);
     const u = LV_(F), v = LV_(FV), th = LV_(F), eta = F(), qL = LV_(F), q = qL[NB]; // q: bottom-level humidity (the only moist level when nlev = 2)
-    const E = F(), Tl = F(), Wsoil = F().fill(p.soilMax * 0.5), Ts = F();
+    const E = F(), Tl = F(), Wsoil = F().fill(p.soilMax * 0.5), Ts = F(), Td = F(), snow = F();
     const uo = F(), vo = FV(), ho = F();
     // ---- ocean layers and sea floor -------------------------------------------------
     // depth: sea-floor depth of each ocean cell (m). The lower layers have a fixed nominal thickness; a column keeps the
@@ -262,6 +266,8 @@
         const ta = cold ? p.startTa : st ? st.Ta[k] : 28 - 40 * s2;
         E[k] = cold ? -LF * Math.max(p.startIce, 0.5) : st ? st.E[k] : (ta > p.Tf ? Co * (ta - p.Tf) : -LF);
         Tl[k] = cold ? ta : st ? st.Tl[k] : ta;
+        Td[k] = st && st.Td && isFinite(st.Td[k]) ? st.Td[k] : Tl[k];
+        snow[k] = geo[k] !== LAND ? 0 : st && st.snow && isFinite(st.snow[k]) ? st.snow[k] : Tl[k] < -2 ? 60 : 0;
         const th1 = (ta + 273.15) / (PI1 + p.sfcLapse * (1 - PI1));
         th[NB][k] = th1 + 0.05 * Math.sin(7 * i * dlam + 3 * j) + 0.05 * Math.cos(4 * i * dlam - j);
         if (CLASSIC) {
@@ -615,7 +621,7 @@
       c.mu = diurnal ? Math.max(S / Math.max(solS, 1), 0.02) : muBar[j];
       let av = p.oceanAlb, an = p.oceanAlb;
       if (geo[k] === LAND) {
-        const b = BIOMES[p.vegFeedback && biome[k] > 1 ? biome[k] : 5], fs = Math.min(1, Math.max(0, -Ts[k] / 10));
+        const b = BIOMES[p.vegFeedback && biome[k] > 1 ? biome[k] : 5], fs = p.snowAlb * snow[k] / (snow[k] + p.snowRamp);
         av = b.vis + (ICEA.vis - b.vis) * fs; an = b.nir + (ICEA.nir - b.nir) * fs;
       } else if (E[k] < 0) { const f = Math.min(1, -E[k] / LF / p.iceRamp); av += (ICEA.vis - av) * f; an += (ICEA.nir - an) * f; }
       else if (S > 0) { av = an = Math.min(0.4, p.oceanAlb * 0.5 + 0.02 / (c.mu + 0.1)); }
@@ -698,17 +704,17 @@
           // outgoing longwave: linear fit near Earth temperatures, T^4 floor so that very cold air still radiates
           const olr = Math.max(Aeff + p.Blocal * ta, olrCold * Math.pow(Math.max(ta + 273.15, 1) / 193.15, 4));
           const kl = BAND ? radKl[k] : p.lwK, lw0 = BAND ? radL0[k] + kl * ta : p.lw0 * Math.min(1, olr / 100), gf = p.geoFlux;
-          let ts, alb, ev = 0, fl, iceF = 0, swS = BAND ? radSw[k] * S : 0; // swS: sunlight absorbed by the surface (banded scheme)
+          let ts, alb, ev = 0, fl, iceF = 0, fsn = 0, swS = BAND ? radSw[k] * S : 0; // swS: sunlight absorbed by the surface (banded scheme)
           const lwc = kl + ch * CP;
           if (land) {
             ts = Tl[k];
-            const fs = Math.min(1, Math.max(0, -ts / 10)), a0 = Math.min(albO[j] + albL[k], p.albIce);
-            alb = a0 + (p.albIce - a0) * fs;
-            const beta = Math.min(1, Wsoil[k] / (0.75 * p.soilMax)) * (1 - fs);
+            const fs = fsn = snow[k] / (snow[k] + p.snowRamp), a0 = Math.min(albO[j] + albL[k], p.albIce);
+            alb = a0 + (p.albIce - a0) * fs * p.snowAlb;
+            const beta = Math.min(1, Wsoil[k] / (0.75 * p.soilMax)) * (1 - fs) + fs, gd = p.landK * (ts - Td[k]);
             { const qs0 = qsat(ts + 273.15, PS); ev = ch * beta * Math.max(0, qs0 - Math.max(qq / qSR, 0.5 * p.blRH * qs0)); }
             fl = lw0 + lwc * (ts - ta);
             if (!BAND) swS = sf * S * (1 - alb);
-            Tl[k] = ts + dt / p.Cl * (swS - fl - LV * ev + gf);
+            Tl[k] = ts + dt / CT * (swS - fl - LV * ev - gd + gf); Td[k] += dt / CD * gd;
           } else if (E[k] >= 0) {
             ts = p.Tf + E[k] / Co; alb = albO[j];
             { const qs0 = qsat(ts + 273.15, PS); ev = ch * Math.max(0, qs0 - Math.max(qq / qSR, p.blRH * qs0)); }
@@ -823,7 +829,13 @@
             qq = cQ[LQ];
           }
           const P = pr * MASS / dt; // kg m-2 s-1
-          if (land) Wsoil[k] = Math.min(p.soilMax, Math.max(0, Wsoil[k] + dt * (P - ev)));
+          if (land) { // snow: sublimation, snowfall below freezing (its freezing heat goes to the ground), melt at 0 C
+            let sn = snow[k], tl = Tl[k]; const evS = Math.min(ev * fsn, sn / dt), fall = ta < 0 ? dt * P : 0;
+            sn += fall - dt * evS; tl += LF_W * (fall - dt * evS) / CT;
+            const m = tl > 0 ? Math.min(sn, CT * tl / LF_W) : 0; sn -= m; tl -= m * LF_W / CT;
+            snow[k] = Math.min(sn, p.snowMax); Tl[k] = tl;
+            Wsoil[k] = Math.min(p.soilMax, Math.max(0, Wsoil[k] + dt * (P - ev + evS) - fall + m));
+          }
           precip[k] += pe * (P - precip[k]); evap[k] += pe * (ev - evap[k]);
           const rh = Math.min(1, qq / qs);
           if (BAND) cloud[k] = cldTot[k]; else cloud[k] += 0.02 * (Math.min(1, Math.max(0, (rh - 0.6) / 0.4) * 0.6 + Math.min(1, P * 86400 / 12) * 0.7) - cloud[k]);
@@ -1308,7 +1320,7 @@
             const uc = 0.5 * (u[l][k] + u[l][ip]), vc = 0.5 * (v[l][k] + v[l][k + nlon]);
             r += MASS * (CP * th[l][k] * PI[l] + LV * (CLASSIC ? (l === NB ? q[k] : 0) : qL[l][k]) + 0.5 * (uc * uc + vc * vc));
           }
-          if (geo[k] === LAND) r += p.Cl * Tl[k]; else { r += E[k]; for (let m = 0; m < nz[k]; m++) r += cw * hL[m][k] * To[m][k]; }
+          if (geo[k] === LAND) r += CT * Tl[k] + CD * Td[k] - LF_W * snow[k]; else { r += E[k]; for (let m = 0; m < nz[k]; m++) r += cw * hL[m][k] * To[m][k]; }
         }
         e += r * cosc[j]; w += cosc[j] * nlon;
       }
@@ -1409,7 +1421,7 @@
         time, year: time / yearSec, bad, orb: Object.assign({}, orb), global: { Ta: gT / gW, ice: gI / gW, imbalance: gImb / gW },
         Ts: f32(Ts), Ta: f32(TaC), ul, vl, uu, vu, uc, vc, ice, z, psa, sol: f32(sol2), t500, precip: pr, q: Float32Array.from(q, x => x * 1000),
         to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, depth: f32(depth), sss: OCN ? f32(Ss) : null, ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(), gasF, fix: { rate: fix.rate, leak: fix.leak },
-        cloud: f32(cloud), soil: Float32Array.from(Wsoil, x => x / p.soilMax)
+        cloud: f32(cloud), soil: Float32Array.from(Wsoil, x => x / p.soilMax), snow: f32(snow), Td: f32(Td)
       };
     }
     // temperature of one lower layer as a map (l < 0: the water at the sea floor); columns too shallow for it show the layer above
@@ -1462,8 +1474,8 @@
     function setGeo(g, e, b) {
       for (let k = 0; k < n; k++) {
         if (g[k] === geo[k]) continue;
-        if (g[k] === LAND && geo[k] !== LAND) Tl[k] = Ts[k];
-        if (g[k] !== LAND && geo[k] === LAND) { Ss[k] = p.ocSalt; iceP[k] = 0; E[k] = Tl[k] > p.Tf ? Co * (Tl[k] - p.Tf) : -LF * 0.5; nz[k] = 0; }
+        if (g[k] === LAND && geo[k] !== LAND) { Tl[k] = Td[k] = Ts[k]; snow[k] = 0; }
+        if (g[k] !== LAND && geo[k] === LAND) { snow[k] = 0; Ss[k] = p.ocSalt; iceP[k] = 0; E[k] = Tl[k] > p.Tf ? Co * (Tl[k] - p.Tf) : -LF * 0.5; nz[k] = 0; }
         if (g[k] === LAND) nz[k] = 0;
       }
       geo.set(g); setElev(e); if (b) bathy.set(b); buildDepth(); setLayers(false); ebmGeom = EBM.createModel(p, geo); buildOceanMask(); stRev++;
@@ -1482,7 +1494,7 @@
         kmix: Math.min(0.25, p.mixDepth * p.mixDepth * NL * NL * dt / (p.tauMix * 86400)), LC: LV / CP, dmin, dmax: dmin * p.invMax, rinv: Math.min(0.5, dt / (p.tauInv * 86400)),
         NSrc: Math.max(NS, 1), rc: Math.min(1, dt / (p.tauConv * 3600)), hc: dt / (CP * MASS), lapse: p.lapse * G / 9.81 * 1004 / CP, Hq: p.oroScale * 9.81 / G,
         pe: 1 - Math.exp(-dt / (2 * 86400)), sfcLapse: p.sfcLapse, gust: p.gust, chFac: RHO_A * p.Cd, swAtm: p.swAtm, lw0: p.lw0, lwK: p.lwK, geoFlux: p.geoFlux,
-        albLand: p.albLand, albIce: p.albIce, soilMax: p.soilMax, blRH: p.blRH, Cl: p.Cl, Tf: p.Tf, Co, LF, iceRamp: p.iceRamp, kIce: p.kIce, radLow: p.radLow,
+        albLand: p.albLand, albIce: p.albIce, soilMax: p.soilMax, blRH: p.blRH, CT, CD, landK: p.landK, snowAlb: p.snowAlb, snowRamp: p.snowRamp, snowMax: p.snowMax, LFW: LF_W, Tf: p.Tf, Co, LF, iceRamp: p.iceRamp, kIce: p.kIce, radLow: p.radLow,
         ascentEff: p.ascentEff, dthMin: p.dthMin, MASS, PS, dt, PI0, PI1, PIM, LQ, tStrat: p.tStrat, dragTop: p.dragTop, dragFac: p.dragFac,
         co2v: Math.max(p.co2, 1e-6) * 280e-6, ch4v: Math.max(p.ch4ppm, 1e-4) * 1e-6, wRel: Math.min(1, p.radHours / 6), wSc: PS / NL / p.cldOmega, hk: G / (CP * PS / NL),
         cldStab: p.cldStab, cldLts: p.cldLts, cldLev, cldRH: p.cldRH, cldLow: p.cldLow, cldBack: p.cldBack, cldMax: p.cldMax, cldConv: p.cldConv, cldCap: p.cldCap, cldWater: p.cldWater, h2oScale: p.h2oScale,
@@ -1523,8 +1535,8 @@
       hydro(); accumulate();
       nstep += m; time += m * dt; acc.t += m * dt;
     }
-    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D, To, Ss, So, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
-      gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC }, rad: { on: BAND, every: radEvery, nr: NR, ray: p.rayScale, mw: 287 / RD, pre: gpuRadPre, cpu: { step: radStep, H: radH, sw: radSw, l0: radL0, kl: radKl, wBar }, G, o3: radIn && radIn.o3, sfrac: radIn && radIn.sfrac, aer: radIn && radIn.aer }, fixed: { rAv, rAn, rMu, geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
+    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, Td, snow, uo, vo, ho, D, To, Ss, So, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
+      gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC, Td, snow }, rad: { on: BAND, every: radEvery, nr: NR, ray: p.rayScale, mw: 287 / RD, pre: gpuRadPre, cpu: { step: radStep, H: radH, sw: radSw, l0: radL0, kl: radKl, wBar }, G, o3: radIn && radIn.o3, sfrac: radIn && radIn.sfrac, aer: radIn && radIn.aer }, fixed: { rAv, rAn, rMu, geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
       // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
       dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, EPS, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };
   }

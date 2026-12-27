@@ -12,7 +12,7 @@ function tot() {
   let a = 0, q = 0, ke = 0, o = 0, l = 0, w = 0; const cw = CW / Math.max(1, p.ocAccel);
   for (let j = 0; j < nlat; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / nlat) * Math.PI / 180); for (let i = 0; i < nlon; i++) { const k = j * nlon + i; w += c;
     for (let L = 0; L < NL; L++) { a += c * CP * MASS * S.th[L][k] * Math.pow(g.sigma[L], KAP); const Q = NL === 2 ? (L === 1 ? S.q[k] : 0) : S.qL[L][k]; q += c * LV * MASS * Q; ke += c * 0.5 * MASS * (S.u[L][k] ** 2 + S.v[L][k] ** 2); }
-    if (geo[k] === 1) l += c * p.Cl * S.Tl[k]; else { o += c * S.E[k]; for (let m = 0; m < S.nz[k]; m++) o += c * cw * S.hL[m][k] * S.To[m][k]; } } }
+    if (geo[k] === 1) { const ct = Math.min(p.ClTop, 0.5 * p.Cl); l += c * (ct * S.Tl[k] + (p.Cl - ct) * S.Td[k] - 3.34e5 * S.snow[k]); } else { o += c * S.E[k]; for (let m = 0; m < S.nz[k]; m++) o += c * cw * S.hL[m][k] * S.To[m][k]; } } }
   return { air: a / w, latent: q / w, ke: ke / w, ocean: o / w, land: l / w };
 }
 g.step(20 * g.stepsPerDay);

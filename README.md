@@ -63,9 +63,17 @@ simplified, resolution is coarse, and runs are short.
   wind-driven drift of the mixed layer, whose divergence is the Ocean upwelling layer); and the
   eddy heat flux and jet-level meridional wind in the Hovmöller chart. The waves themselves are
   not prescribed: they grow from the equator-to-pole temperature contrast in the dynamical core.
+- **Two-layer land and snow**: land has a thin top layer (about 0.4 m of soil, `ClTop`) that follows
+  weather and the daily cycle, over a deep layer that holds the seasonal heat, joined by conduction
+  (`landK`). Precipitation falling below freezing builds a snow pack (layer "Snow depth on land",
+  shown at 300 kg/m3). Snow whitens the ground (half covered at 15 kg/m2, reaching 70% of the way to the ice albedo), sublimates, and has to
+  melt before the soil can warm past 0 °C; meltwater feeds the soil. Its freezing and melting heat
+  are exchanged with the ground, so the energy budget still closes. Limits: one snow layer with no
+  ageing, insulation or drifting; snow deeper than 3,000 kg/m2 is discarded (no ice sheets yet);
+  no snow on sea ice; rain or snow is decided by the surface air temperature alone.
 - **Weather and climate runs**: "Day-night cycle" resolves the Sun crossing the sky on fast rotators
   too (otherwise sunlight is averaged over the day; tidally locked and slow rotators always resolve
-  it). With it on, land uses the heat capacity of the 0.4 m of soil that follows the daily cycle,
+  it). The thin top soil layer follows the daily cycle,
   giving a day-to-night range of about 10 K over land, and the GPU hands back to the CPU every model
   hour. `tools/daynight.js` measures the range. "Run length" pauses the run after 1 to 1,000 model
   years; the charts can average the last 1, 10 or 30 years; and the long-run record keeps the

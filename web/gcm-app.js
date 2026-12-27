@@ -112,6 +112,8 @@
     to3: { name: 'Bottom-water temperature (at the sea floor)', unit: '°C', min: -2, max: 10, cm: 'thermal', ocean: true, get: s => s.to3 },
     sss: { name: 'Sea-surface salinity', unit: 'g/kg', min: 31, max: 39, cm: 'vapor', ocean: true, get: s => s.sss },
     wup: { name: 'Ocean upwelling (+) and downwelling (−)', unit: 'cm/day', min: -20, max: 20, cm: 'div', ocean: true, get: s => s.ocUp && (s.wup || (s.wup = Float32Array.from(s.ocUp, x => x * 100))) },
+    snow: { name: 'SNOWH · Snow depth on land', unit: 'cm', min: 0, max: 100, cm: 'gray', land: true, get: s => s.snow && (s.snowCm || (s.snowCm = Float32Array.from(s.snow, x => x / 3))) },
+    tsoil: { name: 'Deep soil temperature', unit: '°C', min: -40, max: 40, cm: 'thermal', land: true, get: s => s.Td },
     soil: { name: 'SOILW · Soil moisture', unit: 'fraction', min: 0, max: 1, cm: 'soil', land: true, get: s => s.soil },
     geo: { name: 'Geography only', unit: '', min: 0, max: 1, cm: 'gray', get: () => null }
   };
@@ -717,6 +719,7 @@
     if (snap.ocean && snap.ocean.layers > 1) {
       const o = snap.ocean, d = o.t3 != null;
       st.push([`${o.t1.toFixed(1)} / ${o.t2.toFixed(1)}${d ? ' / ' + o.t3.toFixed(1) : ''} °C`, `Ocean: mixed layer / ${d ? `to ${Math.round(o.thermoZ)} m / below` : 'below'}`]);
+      if (snap.snow) { const nl = Math.round(Math.sqrt(geo.length / 2)), no = 2 * nl; let a = 0, w = 0, m = 0; for (let j = 0; j < nl; j++) { const c = Math.cos((j + 0.5 - nl / 2) * Math.PI / nl); for (let i = 0; i < no; i++) { const k = j * no + i; if (geo[k] !== 1) continue; w += c; if (snap.snow[k] > 15) a += c; if (snap.snow[k] > m) m = snap.snow[k]; } } if (w > 0) st.push([`${(100 * a / w).toFixed(0)} % / ${(m / 3).toFixed(0)} cm`, 'Snow: share of land covered (deeper than 5 cm) / deepest']); }
       if (snap.sss) { let lo = Infinity, hi = -Infinity; for (let k = 0; k < snap.sss.length; k++) if (geo[k] !== 1 && snap.to2 && snap.depth[k] > 0) { const v = snap.sss[k]; if (v < lo) lo = v; if (v > hi) hi = v; } if (hi >= lo) st.push([`${lo.toFixed(1)} to ${hi.toFixed(1)} g/kg`, 'Sea-surface salinity: freshest to saltiest']); }
       st.push([`${Math.round(o.meanDepth).toLocaleString()} m`, `Mean ocean depth (${o.layers} layers)`]);
     }
