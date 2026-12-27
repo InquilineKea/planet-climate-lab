@@ -116,6 +116,10 @@
     <div class="row"><button id="hold" title="Keeps the current maps and zonal means. They stay while you change settings, switch world or restart, so the next run can be compared with this one">Hold as reference</button><button id="unhold">Clear</button></div>
     <label class="chk"><input type="checkbox" id="cmpDiff" disabled> Map shows difference from reference</label>
     <p class="hint" id="cmpNote"></p>
+    <h2>This device</h2>
+    <div class="row"><button id="hwBtn" title="Lists the browser, the graphics adapter, whether the model runs on GPU or CPU and why, and the measured speed of the current run. Set speed to Max first for a fair figure">Speed and compatibility report</button></div>
+    <p class="hint" id="hwNote">Measures the run as it is now; set the speed to Max first.</p>
+    <pre id="hwOut" class="hint mono" hidden style="white-space:pre-wrap;user-select:all"></pre>
     <h2>Export</h2>
     <label title="The run pauses itself when it reaches this length. Use Max speed and the 5° grid for long runs.">Run length
       <select id="runLen"><option value="0" selected>Until paused</option><option value="1">1 year</option><option value="10">10 years</option><option value="30">30 years</option><option value="100">100 years</option><option value="500">500 years</option><option value="1000">1,000 years</option></select></label>

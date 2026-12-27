@@ -79,6 +79,9 @@ simplified, resolution is coarse, and runs are short.
   means through restarts: the charts show them dashed, a stats tile gives the temperature difference,
   and the map can show the difference for the chosen layer (one instant against one instant, so it
   includes weather). "Guided experiment" sets up eight ready-made cases with a note on what to watch.
+- **This device** (left panel): "Speed and compatibility report" lists the browser, the WebGPU
+  adapter, whether the model runs on GPU or CPU (and why, if it fell back), the run's settings and its
+  measured speed, and copies it as text. Only an NVIDIA T4 under Linux Chrome has been measured.
 - **Slow components** (all off by default, all computed on the CPU between GPU chunks):
   - *Ice sheets* (`iceAccel`): snow above 1,500 kg/m2 turns to ice; ice moves to lower neighbouring
     land at a rate set by the surface slope (`iceTau`), is lost where it reaches the sea, and feeds

@@ -452,7 +452,7 @@
   // ---- worker --------------------------------------------------------------------------------
   let worker = null, lastT = 0, lastModelT = 0, rate = 0, hov = [], hovDirty = true;
   const HOVMAX = 220;
-  let pendingRestore = null;
+  let pendingRestore = null; const hw = { compute: '', note: '', fps: 0, ft: 0, fn: 0 };
   function start() {
     if (worker) worker.terminate();
     worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; rec = []; decades = []; decAcc = null; snap = null; lastT = 0; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true;
@@ -461,7 +461,7 @@
       const m = e.data;
       if (m.type === 'status') $('status').textContent = m.text;
       else if (m.type === 'dump') saveRun(m.dump);
-      else if (m.type === 'ready') { $('status').textContent = m.note || ''; meanDays = m.meanDays; if (m.compute !== 'gpu') $('compute').value = '0'; }
+      else if (m.type === 'ready') { hw.compute = m.compute; hw.note = m.note || ''; $('status').textContent = m.note || ''; meanDays = m.meanDays; if (m.compute !== 'gpu') $('compute').value = '0'; }
       else if (m.type === 'unstable') { paused = true; $('play').textContent = 'Run'; $('status').textContent = 'The model became numerically unstable. Press Restart.'; }
       else if (m.type === 'snap') {
         snap = m.snap; const now = performance.now();
@@ -796,7 +796,7 @@
   // ---- main loop -------------------------------------------------------------------------------
   let dirty = true, frame = 0;
   function tick() {
-    frame++;
+    frame++; { const t = performance.now(); if (!hw.ft) hw.ft = t; hw.fn++; if (t - hw.ft > 2000) { hw.fps = hw.fn * 1000 / (t - hw.ft); hw.ft = t; hw.fn = 0; } }
     if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); }
     if (hovDirty && frame % 12 === 0) { hovDirty = false; drawHov(); }
     stepParticles(); compose(); present();
@@ -868,6 +868,23 @@
     for (const id of ['star', 'radius', 'gravity', 'rot', 'locked', 'year', 'ecc', 'psurf', 'solar', 'obl', 'co2', 'geo', 'peri', 'season', 'terrain', 'land', 'init', 'terrSpec']) pv[id] = cur[id];
     applySettings({ preset: key, layer: LAYERS[G.layer] ? G.layer : 'Ts', v: Object.assign({}, DEFAULTS.v, pv, G.v) });
     $('guideNote').textContent = G.text; paused = false; $('play').textContent = 'Pause'; start();
+  };
+  // ---- speed and compatibility report: what this device and browser give the model --------------------
+  $('hwBtn').onclick = async () => {
+    const L = [], nav = navigator; let ad = null, err = '';
+    if (nav.gpu) { try { ad = await nav.gpu.requestAdapter(); } catch (e) { err = e.message; } }
+    const info = ad && (ad.info || (ad.requestAdapterInfo ? await ad.requestAdapterInfo().catch(() => null) : null));
+    L.push('Planet Climate Lab speed and compatibility report');
+    L.push('Browser: ' + nav.userAgent);
+    L.push(`Device: ${nav.hardwareConcurrency || '?'} CPU threads${nav.deviceMemory ? ', about ' + nav.deviceMemory + ' GB memory' : ''}, screen ${screen.width}×${screen.height} at ${window.devicePixelRatio || 1}×`);
+    L.push('WebGPU: ' + (!nav.gpu ? 'not offered by this browser' : !ad ? 'no adapter' + (err ? ' (' + err + ')' : '') : `${info ? [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(' ') || 'adapter with no name given' : 'adapter'}${ad.isFallbackAdapter || (info && info.isFallbackAdapter) ? ' (software fallback)' : ''}, largest buffer ${Math.round(ad.limits.maxStorageBufferBindingSize / 1048576)} MB`));
+    L.push('Globe drawing: ' + (gl ? 'WebGL' : '2D canvas (no WebGL)'));
+    L.push(`Model: ${hw.compute === 'gpu' ? 'running on the GPU' : 'running on the CPU'}${hw.note ? ' — ' + hw.note : ''}`);
+    L.push(`Run: ${presets[presetKey] ? presets[presetKey].name : 'custom map'}, grid ${NLAT}×${NLON}, ${NLEV} levels, ${banded() ? 'Banded' : 'Simple'} radiation, ${$('ocLayers').value} ocean layer(s), day-night ${$('dayNight').checked ? 'on' : 'off'}, speed ${['', 'Slow', 'Fast', 'Max'][speed]}`);
+    L.push(`Speed: ${paused ? 'paused (press Run and try again)' : rate > 0 ? `${rate.toFixed(2)} model days per second (${(1000 / rate).toFixed(0)} ms per model day, a model year in ${(s => s < 120 ? s.toFixed(0) + ' s' : s < 7200 ? (s / 60).toFixed(0) + ' min' : (s / 3600).toFixed(1) + ' h')(yearDays() / rate)})` : 'not measured yet (wait a few seconds)'}; screen ${hw.fps ? hw.fps.toFixed(0) : '?'} frames per second`);
+    L.push('State: ' + (snap ? `model year ${snap.year.toFixed(2)}, ${snap.bad ? 'UNSTABLE' : 'stable'}, global air ${snap.global.Ta.toFixed(1)} °C` : 'no model output yet'));
+    const t = L.join('\n'); $('hwOut').textContent = t; $('hwOut').hidden = false;
+    if (nav.clipboard) nav.clipboard.writeText(t).then(() => { $('hwNote').textContent = 'Copied. Paste it wherever you report how the simulator runs on this device.'; }, () => { $('hwNote').textContent = 'Select and copy the text below.'; });
   };
   let linked = false;
   { const m = /[#&]s=([^&]+)/.exec(location.hash); if (m) try { const s = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1]))))); s.v = s.v || {}; applySettings(s); linked = true; } catch (e) { $('status').textContent = 'The settings in this link could not be read.'; } }
