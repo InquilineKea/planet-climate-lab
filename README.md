@@ -70,6 +70,12 @@ simplified, resolution is coarse, and runs are short.
   hour. `tools/daynight.js` measures the range. "Run length" pauses the run after 1 to 1,000 model
   years; the charts can average the last 1, 10 or 30 years; and the long-run record keeps the
   global numbers of every averaging period (CSV) and the zonal means of every decade (JSON).
+- **Radiation sublayers**: the banded scheme works on at least 16 layers. Each model level is split
+  into sublayers (4 levels: 4 each, 8 and 12 levels: 2 each) with temperature linear and humidity
+  log-linear between level centres, on CPU and GPU. Thick layers otherwise emit from too high and
+  too cold: outgoing heat was 15 W/m2 too low with 4 levels and 5 with 8 on a reference column.
+  `tools/energy.js` compares the change in stored energy with the net radiation at the top of the
+  atmosphere, and `tools/cre.js` prints the cloud radiative effect.
 - **Background gas**: air, N2, CO2, H2 or H2/He. It sets the heat capacity and gas constant used
   throughout (Exner function, lapse rate, terrain blocking, saturation humidity, wave speeds and the
   time step) and the Rayleigh scattering in the banded radiation. The background gas's own

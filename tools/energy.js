@@ -1,0 +1,21 @@
+// node tools/energy.js <world> <days> [key=value ...]: does the model conserve energy? Compares the change of the total
+// energy stored in the air (enthalpy, latent heat, kinetic), ocean (all layers, with sea ice) and land with the net
+// radiation at the top of the atmosphere over the same period. residual = storage change - TOA net (W/m2, global mean).
+const EBM = require('../web/model.js'), GCM = require('../web/gcm.js'), PRE = require('../web/presets.js');
+const name = process.argv[2] || 'aqua', days = +(process.argv[3] || 60);
+const params = { nlev: 8 }; for (const a of process.argv.slice(4)) { const [k, v] = a.split('='); params[k] = v === 'true' ? true : isNaN(+v) ? v : +v; }
+const nlat = 36, nlon = 72, geo = PRE.IDEALIZED[name].make(nlat, nlon);
+const e = EBM.createModel({}, geo); for (let y = 0; y < 40; y++) e.stepYear();
+const g = GCM.createGCM(params, geo, e.state()), S = g.state, p = g.params, NL = g.nlev;
+const CP = p.cpAir, KAP = p.rAir / CP, LV = 2.5e6, MASS = p.psurf / (p.gravity * NL), CW = 4.1e6;
+function tot() {
+  let a = 0, q = 0, ke = 0, o = 0, l = 0, w = 0; const cw = CW / Math.max(1, p.ocAccel);
+  for (let j = 0; j < nlat; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / nlat) * Math.PI / 180); for (let i = 0; i < nlon; i++) { const k = j * nlon + i; w += c;
+    for (let L = 0; L < NL; L++) { a += c * CP * MASS * S.th[L][k] * Math.pow(g.sigma[L], KAP); const Q = NL === 2 ? (L === 1 ? S.q[k] : 0) : S.qL[L][k]; q += c * LV * MASS * Q; ke += c * 0.5 * MASS * (S.u[L][k] ** 2 + S.v[L][k] ** 2); }
+    if (geo[k] === 1) l += c * p.Cl * S.Tl[k]; else { o += c * S.E[k]; for (let m = 0; m < S.nz[k]; m++) o += c * cw * S.hL[m][k] * S.To[m][k]; } } }
+  return { air: a / w, latent: q / w, ke: ke / w, ocean: o / w, land: l / w };
+}
+g.step(20 * g.stepsPerDay);
+const t0 = tot(); g.resetAcc(); g.step(days * g.stepsPerDay); const t1 = tot(), m = g.means(), s = days * 86400, snap = g.snapshot();
+const d = {}; let sum = 0; for (const k in t0) { d[k] = (t1[k] - t0[k]) / s; sum += d[k]; }
+console.log(`${name} ${JSON.stringify(params)}: T ${snap.global.Ta.toFixed(2)} C | storage change: air ${d.air.toFixed(2)} latent ${d.latent.toFixed(2)} kinetic ${d.ke.toFixed(3)} ocean ${d.ocean.toFixed(2)} land ${d.land.toFixed(2)} = ${sum.toFixed(2)} | TOA net ${m.global.imbalance.toFixed(2)} (ASR ${m.global.ASR.toFixed(1)} OLR ${m.global.OLR.toFixed(1)}) | residual ${(sum - m.global.imbalance - (p.geoFlux || 0)).toFixed(2)} W/m2`);

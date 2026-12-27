@@ -86,7 +86,7 @@
     cldRH: 0.7,          // relative humidity at which layer cloud starts to form
     cldMax: 0.85,        // largest layer cloud fraction, reached where the air rises faster than cldOmega
     cldOmega: 0.1,       // Pa s-1
-    cldLow: 0.4, cldBack: 0.05, // background cloud fraction of saturated air below sigma 0.75, and above
+    cldLow: 0.5, cldBack: 0.05, // background cloud fraction of saturated air below sigma 0.75, and above
     cldWater: 0.14,      // in-cloud condensate as a fraction of the layer's saturation vapour path
     cldCap: 90,          // g m-2, largest in-cloud condensate path per layer
     cldConv: 0.25,       // extra cloud fraction in the lower and middle troposphere at 10 mm/day of rain
@@ -542,19 +542,33 @@
     // sunlight reaching the surface and the downward longwave are held, and the surface longwave is linearised about the surface temperature
     const BAND = p.radScheme === 'banded' && !CLASSIC && !!Rad && !!RadCoef;
     const radH = [], wBar = [], radSw = F(), radL0 = F(), radKl = F(), radTs = F(), cldTot = F(), radEvery = Math.max(1, Math.round(p.radHours * 3600 / dt));
+    // The radiation works on at least 16 layers: each model level is split into RS sublayers, with temperature linear and
+    // humidity log-linear between level centres (each level keeps its mean humidity). Thick layers otherwise emit from
+    // too high and too cold: 15 W m-2 too little outgoing heat with 4 levels, 5 with 8.
+    const RS = Math.max(1, Math.ceil(16 / NL)), NR = NL * RS, rpT = new Float64Array(NL), rpQ = new Float64Array(NL), subQ = new Float64Array(RS);
+    function radProfile(k, c) {
+      for (let l = 0; l < NL; l++) { rpT[l] = th[l][k] * PI[l]; rpQ[l] = Math.log(Math.max(qL[l][k], 1e-7) * p.h2oScale); }
+      for (let l = 0; l < NL; l++) {
+        let m = 0;
+        for (let i = 0; i < RS; i++) { const x = (i + 0.5) / RS - 0.5, nb = x < 0 ? Math.max(l - 1, 0) : Math.min(l + 1, NL - 1), a = Math.abs(x);
+          c.T[l * RS + i] = rpT[l] + (rpT[nb] - rpT[l]) * a; subQ[i] = Math.exp(rpQ[l] + (rpQ[nb] - rpQ[l]) * a); m += subQ[i]; }
+        m = Math.exp(rpQ[l]) * RS / m;
+        for (let i = 0; i < RS; i++) c.q[l * RS + i] = subQ[i] * m;
+      }
+    }
     let radCol = null, radIn = null, aerSpec = null;
     if (BAND) {
       for (let l = 0; l < NL; l++) { radH.push(F()); wBar.push(F()); }
-      radCol = Rad.create(RadCoef, NL);
-      const pl = new Float64Array(NL), dpl = new Float64Array(NL).fill(PS / NL), o3 = new Float64Array(NL), aer = new Float64Array(NL);
-      for (let l = 0; l < NL; l++) { pl[l] = sig[l] * PS; o3[l] = p.o3Scale * Rad.o3Layer(l * PS / NL, (l + 1) * PS / NL); }
+      radCol = Rad.create(RadCoef, NR);
+      const pl = new Float64Array(NR), dpl = new Float64Array(NR).fill(PS / NR), o3 = new Float64Array(NR), aer = new Float64Array(NR);
+      for (let l = 0; l < NR; l++) { pl[l] = (l + 0.5) / NR * PS; o3[l] = p.o3Scale * Rad.o3Layer(l * PS / NR, (l + 1) * PS / NR); }
       aerSpec = Rad.AEROSOLS[p.aerType];
       if (aerSpec && aerSpec.om && p.aerTau > 0) {
-        let s = 0; for (let l = 0; l < NL; l++) { aer[l] = Math.max(0, Math.min((l + 1) / NL, aerSpec.bot) - Math.max(l / NL, aerSpec.top)); s += aer[l]; }
-        for (let l = 0; l < NL; l++) aer[l] *= p.aerTau / (s || 1);
+        let s = 0; for (let l = 0; l < NR; l++) { aer[l] = Math.max(0, Math.min((l + 1) / NR, aerSpec.bot) - Math.max(l / NR, aerSpec.top)); s += aer[l]; }
+        for (let l = 0; l < NR; l++) aer[l] *= p.aerTau / (s || 1);
       } else aerSpec = null;
-      radIn = { p: pl, dp: dpl, T: new Float64Array(NL), q: new Float64Array(NL), o3, Ts: 288, Tair: 288, mu: 0.5, S: 0, albVis: 0.06, albNir: 0.06,
-        co2: 0, ch4: 0, g: G, ray: p.rayScale, mw: 287 / RD, cf: new Float64Array(NL), lwp: new Float64Array(NL), iwp: new Float64Array(NL), sfrac: Rad.starBands(RadCoef, p.starTeff),
+      radIn = { p: pl, dp: dpl, T: new Float64Array(NR), q: new Float64Array(NR), o3, Ts: 288, Tair: 288, mu: 0.5, S: 0, albVis: 0.06, albNir: 0.06,
+        co2: 0, ch4: 0, g: G, ray: p.rayScale, mw: 287 / RD, cf: new Float64Array(NR), lwp: new Float64Array(NR), iwp: new Float64Array(NR), sfrac: Rad.starBands(RadCoef, p.starTeff),
         aer: aerSpec ? { tau: aer, om: aerSpec.om, g: aerSpec.g, ang: aerSpec.ang, lw: aerSpec.lw } : null };
     }
     // What the chosen methane, ozone, water-vapour scaling and aerosol do to the energy budget, from the banded code on one
@@ -603,29 +617,43 @@
         const k = j * nlon + i, S = sol2[k], ts = Ts[k] + 273.15;
         const conv = p.cldConv * Math.min(1, precip[k] * 86400 / 10);
         for (let l = 0; l < NL; l++) wBar[l][k] += wRel * (W[l][k] - wBar[l][k]);
-        let tot = 1;
+        let tot = 1; radProfile(k, c);
         for (let l = 0; l < NL; l++) {
-          const T = th[l][k] * PI[l], qs = qsat(T, sig[l] * PS), rh = qL[l][k] / qs;
-          c.T[l] = T; c.q[l] = Math.max(qL[l][k], 1e-7) * p.h2oScale;
+          const qs = qsat(th[l][k] * PI[l], sig[l] * PS), rh = qL[l][k] / qs;
           let cf = 0;
           if (sig[l] > 0.12) {
             const x = Math.min(1, Math.max(0, (rh - p.cldRH) / (1 - p.cldRH))), up = Math.min(1, Math.max(0, 0.5 * (wBar[l][k] + wBar[l ? l - 1 : 0][k]) * wSc)), c0 = sig[l] > 0.75 ? p.cldLow : p.cldBack;
             cf = x * (c0 + (p.cldMax - c0) * up); if (sig[l] > 0.3 && sig[l] < 0.92) cf = Math.max(cf, conv); }
-          let thin = 1; // layers overlap randomly, so thinner layers each hold less cover: total cover and water then do not depend on NL
-          if (cf > 0 && NL !== 8) { const c8 = cf; cf = 1 - Math.pow(1 - c8, 8 / NL); thin = c8 / Math.max(cf, 1e-6); }
-          const w = cf > 0 ? Math.min(p.cldCap, thin * p.cldWater * qs * PS / NL / G * 1000) : 0, fi = Math.min(1, Math.max(0, (263 - T) / 25));
-          c.cf[l] = cf; c.lwp[l] = w * (1 - fi); c.iwp[l] = w * fi * 0.5; tot *= 1 - cf;
+          let thin = 1; // layers overlap randomly, so thinner layers each hold less cover: total cover and water then do not depend on the layer count
+          if (cf > 0 && NR !== 8) { const c8 = cf; cf = 1 - Math.pow(1 - c8, 8 / NR); thin = c8 / Math.max(cf, 1e-6); }
+          const w = cf > 0 ? Math.min(p.cldCap, thin * p.cldWater * qs * PS / NR / G * 1000) : 0;
+          for (let i = 0; i < RS; i++) { const r = l * RS + i, fi = Math.min(1, Math.max(0, (263 - c.T[r]) / 25)); c.cf[r] = cf; c.lwp[r] = w * (1 - fi); c.iwp[r] = w * fi * 0.5; tot *= 1 - cf; }
         }
         cldTot[k] = 1 - tot;
         c.Ts = ts; c.Tair = TaC[k] + 273.15; c.S = S;
         radSfc(c, k, j);
         const o = radCol.column(c);
-        for (let l = 0; l < NL; l++) radH[l][k] = o.heat[l] * hk;
+        for (let l = 0; l < NL; l++) { let h = 0; for (let i = 0; i < RS; i++) h += o.heat[l * RS + i]; radH[l][k] = h * hk; }
         radSw[k] = S > 0 ? o.swSfc / S : 0;
         const kl = 4 * SIGMA * ts * ts * ts;
         radKl[k] = kl; radTs[k] = Ts[k]; radL0[k] = SIGMA * ts * ts * ts * ts - o.lwDnSfc - kl * Ts[k];
         olrF[k] = o.olr; asrF[k] = S - o.swUpTop;
       }
+    }
+    // diagnostic: the present state without clouds, against the last radiation call. Global means, W m-2
+    function radCRE() {
+      if (!BAND) return null;
+      const c = radIn, cf0 = c.cf.slice(); let w = 0, oc = 0, ac = 0, oa = 0, aa = 0, cl = 0;
+      c.co2 = Math.max(p.co2, 1e-6) * 280e-6; c.ch4 = Math.max(p.ch4ppm, 1e-4) * 1e-6;
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i;
+        radProfile(k, c); c.cf.fill(0);
+        c.Ts = Ts[k] + 273.15; c.Tair = TaC[k] + 273.15; c.S = sol2[k]; radSfc(c, k, j);
+        const o = radCol.column(c);
+        w += cosc[j]; oc += cosc[j] * o.olr; ac += cosc[j] * (c.S - o.swUpTop); oa += cosc[j] * olrF[k]; aa += cosc[j] * asrF[k]; cl += cosc[j] * cldTot[k];
+      }
+      c.cf.set(cf0);
+      return { olrClear: oc / w, asrClear: ac / w, olr: oa / w, asr: aa / w, lwCRE: (oc - oa) / w, swCRE: (aa - ac) / w, cloud: cl / w };
     }
     function physics() {
       if (BAND && nstep % radEvery === 0) radStep();
@@ -1285,8 +1313,8 @@
       hydro(); accumulate();
       nstep += m; time += m * dt; acc.t += m * dt;
     }
-    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D, To, depth, hL, nz }, oceanDeep, oceanMeans,
-      gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC }, rad: { on: BAND, every: radEvery, ray: p.rayScale, mw: 287 / RD, pre: gpuRadPre, cpu: { step: radStep, H: radH, sw: radSw, l0: radL0, kl: radKl, wBar }, G, o3: radIn && radIn.o3, sfrac: radIn && radIn.sfrac, aer: radIn && radIn.aer }, fixed: { rAv, rAn, rMu, geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
+    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D, To, depth, hL, nz }, oceanDeep, oceanMeans, radCRE,
+      gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC }, rad: { on: BAND, every: radEvery, nr: NR, ray: p.rayScale, mw: 287 / RD, pre: gpuRadPre, cpu: { step: radStep, H: radH, sw: radSw, l0: radL0, kl: radKl, wBar }, G, o3: radIn && radIn.o3, sfrac: radIn && radIn.sfrac, aer: radIn && radIn.aer }, fixed: { rAv, rAn, rMu, geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
       // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
       dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, EPS, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };
   }
