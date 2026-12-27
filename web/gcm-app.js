@@ -97,6 +97,9 @@
     eke: { name: 'EKE250 · Storm tracks: jet-level eddy kinetic energy', unit: 'm²/s²', min: 0, max: 400, cm: 'speed', get: s => s.eke },
     vT: { name: "v'T' · Heat carried poleward by the waves (near surface)", unit: 'K m/s', min: -60, max: 60, cm: 'div', get: s => s.vT },
     eady: { name: 'Eady growth rate · Where baroclinic waves should grow', unit: '/day', min: 0, max: 1.2, cm: 'speed', get: s => s.eady },
+    dT: { name: 'Model minus observed: surface air temperature (Modern Earth, annual mean)', unit: '°C', min: -15, max: 15, cm: 'div', get: () => sc && sc.dT },
+    dP: { name: 'Model minus observed: precipitation (Modern Earth, annual mean)', unit: 'mm/day', min: -6, max: 6, cm: 'div', get: () => sc && sc.dP },
+    dI: { name: 'Model minus observed: sea-ice cover (Modern Earth, annual mean)', unit: 'fraction', min: -1, max: 1, cm: 'div', ocean: true, get: () => sc && sc.dI },
     biome: { name: 'BIOME · Vegetation zones (settle after one model year)', unit: '', min: 0, max: 8, cm: 'biome', land: true, get: s => s.biome },
     alb: { name: 'ALBEDO · Share of sunlight reflected to space', unit: '', min: 0, max: 0.8, cm: 'gray', get: s => s.alb },
     sol: { name: 'SOLIN · Sunlight reaching the planet', unit: 'W/m²', min: 0, max: 1400, cm: 'speed', get: s => s.sol },
@@ -489,11 +492,21 @@
     const len = +$('runLen').value;
     if (len && snap && snap.year >= len && !paused) { $('play').click(); $('status').textContent = `Reached ${len} model year${len > 1 ? 's' : ''}: paused. Download the long-run record, or press Run to continue.`; $('runLen').value = '0'; }
   }
+  // score against observations: only meaningful for the Modern Earth map; uses the months in the averaging window
+  let sc = null;
+  function scoreRun() {
+    sc = null;
+    if (presetKey !== 'modern' || typeof ClimateScore === 'undefined' || !ring.length || !avg) return;
+    const m = { Ta: new Float32Array(N), P: new Float32Array(N), ice: new Float32Array(N), u250: avg.zU0 };
+    for (const r of ring) for (let k = 0; k < N; k++) { m.Ta[k] += r.Ta[k] / ring.length; m.P[k] += r.P[k] / ring.length; m.ice[k] += r.ice[k] / ring.length; }
+    sc = ClimateScore.score(m, NLAT, NLON, geo); sc.months = ring.length;
+  }
   const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];
   function average() {
-    if (!ring.length) { avg = null; return; }
+    if (!ring.length) { avg = null; sc = null; return; }
     avg = { lat: ring[0].lat, latE: ring[0].latE, n: ring.length, last: ring[ring.length - 1] };
     for (const k of AKEYS) { const o = new Float64Array(ring[0][k].length); for (const m of ring) for (let j = 0; j < o.length; j++) o[j] += m[k][j] / ring.length; avg[k] = o; }
+    scoreRun();
     $('avg').textContent = Math.abs(meanDays - 30.4) < 1 ? ring.length > 24 ? `mean of last ${(ring.length / 12).toFixed(1)} years` : `mean of last ${ring.length} month${ring.length > 1 ? 's' : ''}` : `mean of last ${ring.length} × ${+meanDays.toFixed(1)} days`;
   }
 
@@ -675,6 +688,13 @@
       st.push([`${sg(f.lw, 1)} / ${sg(-f.alb * 0.25 * params().S0, 1)} W/m²`, 'Gases and aerosol on a reference column: heat trapped / sunlight absorbed by the planet']);
       st.push([`${sg(f.sfc, 1)} W/m²`, 'Same column: sunlight reaching the surface']);
     }
+    if (sc) {
+      const f = (x, d) => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(d);
+      st.push([`${f(sc.T.bias, 1)} / ${sc.T.rmse.toFixed(1)} °C`, `Against observations (${sc.months >= 12 ? 'annual mean' : sc.months + ' months so far'}): temperature bias / RMS error, pattern r = ${sc.T.corr.toFixed(2)}`]);
+      st.push([`${f(sc.P.bias, 2)} / ${sc.P.rmse.toFixed(2)} mm/d`, `Against observations: rain bias / RMS error, pattern r = ${sc.P.corr.toFixed(2)}`]);
+      st.push([`${sc.ice.nh.toFixed(1)} / ${sc.ice.sh.toFixed(1)} M km²`, `Sea-ice extent north / south (observed ${sc.ice.nhObs.toFixed(1)} / ${sc.ice.shObs.toFixed(1)})`]);
+      if (sc.jet) st.push([`${sc.jet.nh.speed.toFixed(0)} m/s at ${Math.abs(sc.jet.nh.lat).toFixed(0)}°N, ${sc.jet.sh.speed.toFixed(0)} at ${Math.abs(sc.jet.sh.lat).toFixed(0)}°S`, `Jet (observed ${sc.jet.nhObs.speed.toFixed(0)} m/s at ${Math.abs(sc.jet.nhObs.lat).toFixed(0)}°N, ${sc.jet.shObs.speed.toFixed(0)} at ${Math.abs(sc.jet.shObs.lat).toFixed(0)}°S)`]);
+    }
     if (snap.fix && Math.abs(snap.fix.rate) > 0.005) st.push([`${snap.fix.rate >= 0 ? '+' : '−'}${Math.abs(snap.fix.rate).toFixed(1)} W/m²`, 'Energy fixer: heating that cancels what the numerics create or lose']);
     if (snap.ocean && snap.ocean.layers > 1) {
       const o = snap.ocean, d = o.t3 != null;
@@ -739,5 +759,5 @@
     requestAnimationFrame(tick);
   }
   loadPreset(presetKey); drawLegend(); drawCharts(); start(); tick();
-  window.__lab = { get snap() { return snap; }, get avg() { return avg; }, get hist() { return hist; }, get webgl() { return !!gl; } };
+  window.__lab = { get snap() { return snap; }, get avg() { return avg; }, get hist() { return hist; }, get score() { return sc; }, get webgl() { return !!gl; } };
 })();

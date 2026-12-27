@@ -82,6 +82,12 @@ simplified, resolution is coarse, and runs are short.
   removes it as uniform heating of the air, on CPU and GPU. With it the stored energy follows the
   radiation to within 0.1 W/m2 over 60 days. `energyFix: 0` turns it off; `tools/leak.js` shows
   which part of the time step the energy comes from, and `web/gpu-energy-test.html` checks the GPU.
+- **Score against observations** (Modern Earth only): the stats tiles show the bias, RMS error and
+  pattern correlation of annual-mean surface air temperature and precipitation, sea-ice extent by
+  hemisphere and the jets, against 1991-2020 climatologies (NCEP/NCAR Reanalysis 1 temperature and
+  250 hPa wind, GPCP v2.3 precipitation, NOAA OI SST v2 sea ice, all via NOAA PSL), and three
+  "Model minus observed" layers map the errors. `tools/make_obs.py` builds `web/obs.js` (2.5
+  degrees); `web/score.js` does the scoring. The model is not tuned to these observations.
 - **Background gas**: air, N2, CO2, H2 or H2/He. It sets the heat capacity and gas constant used
   throughout (Exner function, lapse rate, terrain blocking, saturation humidity, wave speeds and the
   time step) and the Rayleigh scattering in the banded radiation. The background gas's own

@@ -6,3 +6,5 @@ refs/plate/
 refs/modern.png
 # scratch logs
 *.log
+# observed climatologies downloaded by tools/make_obs.py: outputs are baked into web/obs.js
+refs/obs/
