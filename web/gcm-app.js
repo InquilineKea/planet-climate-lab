@@ -40,7 +40,7 @@
         out[k] += e[row + i]; cnt[k]++;
       }
     }
-    for (let k = 0; k < N; k++) out[k] = cnt[k] ? Math.max(0, out[k] / cnt[k]) : 0;
+    for (let k = 0; k < N; k++) { const m = cnt[k] ? out[k] / cnt[k] : 0; out[k] = Math.max(0, m); bathy[k] = Math.max(0, -m); } // measured depth where the cell mean is below sea level
     return out;
   }
   for (const [k, v] of Object.entries(ClimateMasks.maps)) {
@@ -67,7 +67,7 @@
   const startKey = QS.get('preset');
   let presetKey = presets[startKey] ? startKey : 'modern' in presets ? 'modern' : 'aqua';
   if (!presets[presetKey]) presetKey = Object.keys(presets)[0];
-  let geo = new Uint8Array(N), elev = new Float32Array(N), seedNo = 1, snap = null, ring = [], avg = null, hist = [], brush = -1, paused = false, seas = new Array(12).fill(null), meanDays = 30;
+  let geo = new Uint8Array(N), elev = new Float32Array(N), bathy = new Float32Array(N), seedNo = 1, snap = null, ring = [], avg = null, hist = [], brush = -1, paused = false, seas = new Array(12).fill(null), meanDays = 30;
   sel.value = presetKey;
 
   // ---- layers --------------------------------------------------------------------------
@@ -101,8 +101,9 @@
     wl: { name: 'UBOT/VBOT · Surface wind speed', unit: 'm/s', min: 0, max: 20, cm: 'speed', get: s => s.wl || (s.wl = mag(s.ul, s.vl)) },
     wu: { name: 'U250/V250 · Jet-level wind speed (250 hPa)', unit: 'm/s', min: 0, max: 60, cm: 'speed', get: s => s.wu || (s.wu = mag(s.uu, s.vu)) },
     oc: { name: 'Ocean current speed', unit: 'cm/s', min: 0, max: 4, cm: 'speed', ocean: true, get: s => s.wo || (s.wo = Float32Array.from(mag(s.uc, s.vc), x => x * 100)) },
-    to2: { name: 'Thermocline temperature (ocean layer 2)', unit: '°C', min: -2, max: 20, cm: 'thermal', ocean: true, get: s => s.to2 },
-    to3: { name: 'Deep-ocean temperature (ocean layer 3)', unit: '°C', min: -2, max: 6, cm: 'thermal', ocean: true, get: s => s.to3 },
+    depth: { name: 'Sea-floor depth', unit: 'm', min: 0, max: 6000, cm: 'vapor', ocean: true, get: s => s.depth },
+    to2: { name: 'Thermocline temperature (upper ocean under the mixed layer)', unit: '°C', min: -2, max: 24, cm: 'thermal', ocean: true, get: s => s.to2 },
+    to3: { name: 'Bottom-water temperature (at the sea floor)', unit: '°C', min: -2, max: 10, cm: 'thermal', ocean: true, get: s => s.to3 },
     wup: { name: 'Ocean upwelling (+) and downwelling (−)', unit: 'cm/day', min: -5, max: 5, cm: 'div', ocean: true, get: s => s.ocUp && (s.wup || (s.wup = Float32Array.from(s.ocUp, x => x * 100))) },
     soil: { name: 'SOILW · Soil moisture', unit: 'fraction', min: 0, max: 1, cm: 'soil', land: true, get: s => s.soil },
     geo: { name: 'Geography only', unit: '', min: 0, max: 1, cm: 'gray', get: () => null }
@@ -311,7 +312,7 @@
     }
     $('probe').textContent = t;
   });
-  const endDrag = () => { drag = null; if (geoDirty) { geoDirty = false; worker.postMessage({ cmd: 'geo', geo, elev }); ring = []; } };
+  const endDrag = () => { drag = null; if (geoDirty) { geoDirty = false; worker.postMessage({ cmd: 'geo', geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy }); ring = []; } };
   cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
   cv.addEventListener('wheel', (e) => { e.preventDefault(); zoom = Math.max(0.6, Math.min(5, zoom * Math.exp(-e.deltaY * 0.0012))); }, { passive: false });
 
@@ -346,8 +347,10 @@
     return Object.assign(ClimateModel.starParams(+$('star').value), { vegFeedback: $('veg').checked ? 1 : 0 }, baseParams(),
       { radScheme: banded() ? 'banded' : 'simple', ch4ppm: Math.pow(2, +$('ch4').value), o3Scale: +$('o3').value, h2oScale: Math.pow(2, +$('h2o').value), aerType: $('aer').value, aerTau: +$('aerTau').value });
   }
+  const GASES = { air: [1004, 287, 1], n2: [1040, 296.8, 1.05], co2: [844, 188.9, 2.6], h2: [14300, 4124, 0.23], he: [12000, 3600, 0.2] }; // cp, R (J/kg/K), Rayleigh scattering per molecule relative to air
   function baseParams() {
-    return { nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, init: $('init').value,
+    const gs = GASES[$('gas').value];
+    return { cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
       radius: 6.371e6 * +$('radius').value, gravity: 9.81 * +$('gravity').value, rotDays: rotDays(), locked: $('locked').checked, yearDays: yearDays(), ecc: +$('ecc').value, psurf: 1e5 * Math.pow(2, +$('psurf').value), geoFlux: +$('geo').value, peri: +$('peri').value, fixSeason: $('season').value === '' ? null : +$('season').value,
       oblAmp: +$('oblAmp').value, oblPeriodYr: +$('oblPer').value, rotEnd: $('rotRamp').checked && !$('locked').checked ? Math.pow(2, +$('rotEnd').value) * 0.99727 : null, rotRampYr: +$('rotYr').value,
       startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
@@ -377,12 +380,16 @@
     for (const id of Object.keys(fmt)) if ($(id + 'O')) $(id + 'O').textContent = fmt[id]($(id).value);
   }
   function makeTerrain() {
-    const kind = $('terrain').value, f = TR.flood(TR.generate(kind === 'flat' ? 'continents' : kind, seedNo, NLAT, NLON), +$('land').value / 100, NLAT, NLON);
-    geo = f.geo; elev = f.elev; if (kind === 'flat') elev.fill(0); $('seedO').textContent = 'seed ' + seedNo;
+    const kind = $('terrain').value, opt = { relief: +$('relief').value, rough: +$('rough').value };
+    const f = TR.flood(TR.generate(kind === 'flat' ? 'continents' : kind, seedNo, NLAT, NLON, opt), +$('land').value / 100, NLAT, NLON, +$('ocDepth').value);
+    geo = f.geo; elev = f.elev; bathy = f.depth; if (kind === 'flat') { elev.fill(0); bathy.fill(0); } $('seedO').textContent = 'seed ' + seedNo;
+    let hi = 0, lo = 0; for (let k = 0; k < N; k++) { if (elev[k] > hi) hi = elev[k]; if (bathy[k] > lo) lo = bathy[k]; }
+    $('terrNote').textContent = kind === 'flat' ? 'Flat: no mountains, sea floor from the Sea floor setting.' : `This map: highest point ${Math.round(hi).toLocaleString()} m, deepest sea floor ${Math.round(lo).toLocaleString()} m.`;
   }
   function loadPreset(key) {
     presetKey = key; const P = presets[key]; custom.hidden = true; $('presetDesc').textContent = P.desc;
     coldStart = (P.world && P.world.start) || null; $('init').value = coldStart ? 'snowball' : 'warm';
+    bathy = new Float32Array(N); $('terrNote').textContent = ''; $('terrSpec').value = '';
     if (P.world && P.world.map) { geo = presets[P.world.map].make(); elev = new Float32Array(N); setPlanet(P.world.planet); $('terrain').value = 'flat'; $('seedO').textContent = ''; }
     else if (P.world) { $('terrain').value = P.world.terrain; $('land').value = Math.round(P.world.land * 100); seedNo = P.world.seed || 1; setPlanet(P.world.planet); makeTerrain(); }
     else { geo = P.make(); elev = P.edElev && typeof EarthData !== 'undefined' ? sampleEDElev() : new Float32Array(N); setPlanet({}); $('terrain').value = 'flat'; $('seedO').textContent = ''; }
@@ -393,8 +400,21 @@
   for (const [k, v] of Object.entries(TR.KINDS)) { const o = document.createElement('option'); o.value = k; o.textContent = v.name; $('terrain').appendChild(o); }
   function terrainChanged() {
     makeTerrain(); presetKey = 'custom'; custom.hidden = false; sel.value = 'custom'; $('presetDesc').textContent = 'Generated terrain.';
-    buildCoast(); ring = []; avg = null; emNote(); if (worker) worker.postMessage({ cmd: 'geo', geo, elev });
+    buildCoast(); ring = []; avg = null; emNote(); if (worker) worker.postMessage({ cmd: 'geo', geo, elev, bathy });
   }
+  { const o = document.createElement('option'); o.value = ''; o.textContent = 'Custom (settings below)'; $('terrSpec').appendChild(o); }
+  for (const [k, v] of Object.entries(TR.SPECS)) { const o = document.createElement('option'); o.value = k; o.textContent = `${v.name}: relief ×${v.relief}, roughness ×${v.rough}, land ${v.land}%, ocean ${v.depth} m`; $('terrSpec').appendChild(o); }
+  Object.assign(fmt, { relief: (v) => (+v).toFixed(2) + '×', rough: (v) => (+v).toFixed(2) + '×', ocDepth: (v) => (+v).toLocaleString() });
+  $('terrSpec').onchange = () => {
+    const sp = TR.SPECS[$('terrSpec').value]; if (!sp) return;
+    $('terrain').value = sp.kind; $('relief').value = sp.relief; $('rough').value = sp.rough; $('land').value = sp.land; $('ocDepth').value = sp.depth;
+    for (const id of ['relief', 'rough', 'land', 'ocDepth']) $(id + 'O').textContent = fmt[id]($(id).value);
+    terrainChanged(); restartSoon(); // the layer stack is sized for the deepest water at the start of a run
+  };
+  for (const id of ['relief', 'rough']) { $(id + 'O').textContent = fmt[id]($(id).value); $(id).addEventListener('input', () => { $(id + 'O').textContent = fmt[id]($(id).value); }); $(id).addEventListener('change', () => { $('terrSpec').value = ''; if ($('terrain').value !== 'flat') { terrainChanged(); restartSoon(); } }); }
+  $('ocDepthO').textContent = fmt.ocDepth($('ocDepth').value); $('ocDepth').addEventListener('input', () => { $('ocDepthO').textContent = fmt.ocDepth($('ocDepth').value); });
+  $('ocDepth').addEventListener('change', () => { $('terrSpec').value = ''; if ($('terrain').value !== 'flat' && presetKey === 'custom') terrainChanged(); restartSoon(); });
+  $('bathy').onchange = restartSoon; $('gas').onchange = restartSoon; $('ocAccel').onchange = () => { if (worker) worker.postMessage({ cmd: 'params', params: { ocAccel: +$('ocAccel').value } }); };
   $('terrain').onchange = terrainChanged; $('land').addEventListener('change', terrainChanged);
   $('reseed').onclick = () => { seedNo = 1 + Math.floor(Math.random() * 99999); if ($('terrain').value === 'flat') $('terrain').value = 'continents'; terrainChanged(); };
   $('rotRamp').onchange = restartSoon;
@@ -443,7 +463,7 @@
       }
     };
     worker.postMessage({ cmd: 'init', params: Object.assign(params(), QS.get('topo') === '0' ? { topoDyn: 0 } : {}), // ?topo=0: terrain only changes drag, rain and temperature
-      geo, elev, spinYears: 30, paused, gpu: USE_GPU });
+      geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy, spinYears: 30, paused, gpu: USE_GPU });
     worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[speed]));
   }
   const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];
@@ -531,8 +551,20 @@
   function drawSection() {
     const key = $('secVar').value, c = $('cSec'), g = c.getContext('2d'), W = c.width, H = c.height, ml = 38, mr = 8, mt = 6, mb = 18, pw = W - ml - mr, ph = H - mt - mb;
     g.clearRect(0, 0, W, H); g.fillStyle = '#0b131d'; g.fillRect(ml, mt, pw, ph);
-    const m = avg && avg.last, a = m && m[key];
     g.font = '10.5px system-ui'; g.fillStyle = '#8696aa';
+    if (key === 'xOc') { // zonal-mean ocean temperature of the latest state; depth axis stretched near the surface
+      const oz = snap && snap.ocZ;
+      if (!oz) { $('secRange').textContent = ''; g.textAlign = 'center'; g.fillText('needs more than one ocean layer', ml + pw / 2, mt + ph / 2); return; }
+      const zb = oz.z[oz.layers], yz = (z) => mt + ph * Math.sqrt(z / zb); let lo = Infinity, hi = -Infinity;
+      for (const v of oz.T) if (isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+      if (hi - lo < 1e-9) hi = lo + 1; $('secRange').textContent = `(${+lo.toFixed(1)} to ${+hi.toFixed(1)})`;
+      for (let l = 0; l < oz.layers; l++) for (let j = 0; j < NLAT; j++) { const v = oz.T[l * NLAT + j]; if (!isFinite(v)) continue; g.fillStyle = ramp('thermal', (v - lo) / (hi - lo)); g.fillRect(ml + j * pw / NLAT, yz(oz.z[l]), pw / NLAT + 0.6, yz(oz.z[l + 1]) - yz(oz.z[l]) + 0.6); }
+      g.fillStyle = '#8696aa'; g.textAlign = 'right';
+      for (const z of [0, 100, 500, 1000, 2000, 4000, 8000]) if (z <= zb) g.fillText(z + (z === 0 ? ' m' : ''), ml - 4, yz(z) + (z === 0 ? 8 : 3));
+      g.textAlign = 'center'; for (let v = -60; v <= 60; v += 30) g.fillText(v === 0 ? 'Eq' : Math.abs(v) + (v < 0 ? '°S' : '°N'), ml + (v + 90) / 180 * pw, H - 5);
+      return;
+    }
+    const m = avg && avg.last, a = m && m[key];
     if (!a) { $('secRange').textContent = ''; g.textAlign = 'center'; g.fillText('fills in after the first averaging period', ml + pw / 2, mt + ph / 2); return; }
     const nl = m.nlev, rows = key === 'xPsi' ? nl - 1 : nl, n = a.length / rows, ps = +$('psurf').value, pb = 1000 * Math.pow(2, ps);
     let lo = Infinity, hi = -Infinity; for (const v of a) { if (v < lo) lo = v; if (v > hi) hi = v; }
@@ -615,7 +647,11 @@
     for (let j = 0; j < NLAT; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / NLAT) * DEG); for (let i = 0; i < NLON; i++) { const k = j * NLON + i; pw += snap.precip[k] * c; w += c; jet = Math.max(jet, Math.hypot(snap.uu[k], snap.vu[k])); } }
     const st = [[snap.global.Ta.toFixed(1) + ' °C', 'Global mean air temperature'], [(snap.global.ice * 100).toFixed(1) + ' %', 'Sea-ice cover'],
       [(snap.global.imbalance >= 0 ? '+' : '') + snap.global.imbalance.toFixed(1) + ' W/m²', 'Top-of-atmosphere imbalance'], [(pw / w).toFixed(2) + ' mm/d', 'Global precipitation'], [jet.toFixed(0) + ' m/s', 'Strongest jet-level wind']];
-    if (snap.ocean && snap.ocean.layers === 3) st.push([`${snap.ocean.t1.toFixed(1)} / ${snap.ocean.t2.toFixed(1)} / ${snap.ocean.t3.toFixed(1)} °C`, 'Ocean: mixed layer / thermocline / deep']);
+    if (snap.ocean && snap.ocean.layers > 1) {
+      const o = snap.ocean, d = o.t3 != null;
+      st.push([`${o.t1.toFixed(1)} / ${o.t2.toFixed(1)}${d ? ' / ' + o.t3.toFixed(1) : ''} °C`, `Ocean: mixed layer / ${d ? `to ${Math.round(o.thermoZ)} m / below` : 'below'}`]);
+      st.push([`${Math.round(o.meanDepth).toLocaleString()} m`, `Mean ocean depth (${o.layers} layers)`]);
+    }
     if (avg) {
       const ie = avg.last.iceEdge, f = (v) => v == null ? 'none' : Math.abs(v).toFixed(0) + '°';
       st.push([`${f(ie.SH)} S / ${f(ie.NH)} N`, 'Ice edge (last month)']);
@@ -645,7 +681,7 @@
   };
   $('json').onclick = () => {
     if (!snap) return;
-    const o = { preset: presetKey, params: params(), year: snap.year, nlat: NLAT, nlon: NLON, order: 'row-major, south to north, 180W to 180E', geo: Array.from(geo), elevation_m: Array.from(elev, v => Math.round(v)), fields: {} };
+    const o = { preset: presetKey, params: params(), year: snap.year, nlat: NLAT, nlon: NLON, order: 'row-major, south to north, 180W to 180E', geo: Array.from(geo), elevation_m: Array.from(elev, v => Math.round(v)), sea_floor_depth_m: Array.from(snap.depth, v => Math.round(v)), ocean_section: snap.ocZ ? { layer_edges_m: snap.ocZ.z.map(v => Math.round(v)), zonal_mean_T_C: Array.from(snap.ocZ.T, v => isFinite(v) ? +v.toFixed(3) : null) } : null, fields: {} };
     for (const k of ['Ts', 'Ta', 't500', 'ul', 'vl', 'uu', 'vu', 'uc', 'vc', 'ice', 'z', 'psa', 'sol', 'precip', 'q', 'cloud', 'soil']) o.fields[k] = Array.from(snap[k], v => +v.toFixed(4));
     download(`climate_${presetKey}_fields.json`, JSON.stringify(o), 'application/json');
   };

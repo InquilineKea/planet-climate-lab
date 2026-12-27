@@ -19,7 +19,7 @@ async function getDevice() {
 }
 function apply(m) { // edits to the model state: held back while a GPU chunk is in flight, so its read-back cannot overwrite them
   if (m.cmd === 'perturb') gcm.perturb(m.lat, m.lon, m.amp, m.width);
-  else if (m.cmd === 'geo') gcm.setGeo(m.geo, m.elev);
+  else if (m.cmd === 'geo') gcm.setGeo(m.geo, m.elev, m.bathy);
 }
 async function loop(my) {
   if (my !== token || !gcm) return;
@@ -52,7 +52,7 @@ self.onmessage = async (e) => {
       for (let y = 0; y < m.spinYears; y++) ebm.stepYear();
       st = ebm.state();
     }
-    gcm = ClimateGCM.createGCM(m.params, m.geo, st, m.elev);
+    gcm = ClimateGCM.createGCM(m.params, m.geo, st, m.elev, m.bathy);
     MEAN_DAYS = Math.max((m.params.yearDays || 365) / 12, 3); // a twelfth of the year, so the seasonal cycle has 12 bins
     daysDone = 0; lastMeanDay = 0; paused = !!m.paused; pending = [];
     let compute = 'cpu', note = '';

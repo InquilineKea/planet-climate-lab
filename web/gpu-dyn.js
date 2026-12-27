@@ -215,7 +215,7 @@ ${BAND ? `@group(0) @binding(6) var<storage, read> RD: array<f32>;
 const rSw: u32 = ${2 * NL * n}u; const rL0: u32 = ${(2 * NL + 1) * n}u; const rKl: u32 = ${(2 * NL + 2) * n}u; const rTs: u32 = ${(2 * NL + 3) * n}u;` : ''}
 fn qsat(T: f32, p: f32) -> f32 {
   let es = 610.78 * exp(min(17.27 * (T - 273.15) / (T - 35.85), 80.0));
-  return min(0.3, 0.622 * es / max(p - 0.378 * es, 1.0));
+  return min(0.3, ${fl(d.EPS)} * es / max(p - ${fl(1 - d.EPS)} * es, 1.0));
 }
 @compute @workgroup_size(${WS}) fn phys(@builtin(global_invocation_id) g: vec3<u32>) {
   let k = gidx(g); if (k >= N) { return; }
@@ -423,7 +423,7 @@ ${A('PF', (2 * NL + 2) * NLW)} ${A('tt', NL)} ${A('src', NL)} ${A('srd', NL)} ${
 ${A('sTau', NL)} ${A('sG', NL)} ${A('Rdir', NL)} ${A('Ttot', NL)} ${A('Rdif', NL)} ${A('Tdif', NL)} ${A('Tb', NL)} ${A('Rb', L1)} ${A('Rbd', L1)}
 fn qsat(T: f32, p: f32) -> f32 {
   let es = 610.78 * exp(min(17.27 * (T - 273.15) / (T - 35.85), 80.0));
-  return min(0.3, 0.622 * es / max(p - 0.378 * es, 1.0));
+  return min(0.3, ${fl(d.EPS)} * es / max(p - ${fl(1 - d.EPS)} * es, 1.0));
 }
 fn planck(T: f32, row: u32) { // band emission at temperature T into row of PF
   let x = clamp(T - TT0, 0.0, NT - 1.001); let i = u32(x); let f = x - f32(i); let e = SIG * T * T * T * T;
@@ -440,7 +440,7 @@ fn lwTerm(b: u32, k: f32, w: f32) { // one k-term of a longwave band: rows 0..NL
   for (var l = 0u; l < NL; l++) { f = f * tt[l] + srd[l]; lwDn[l + 1u] += w * f; }
 }
 fn swLayer(l: u32, b: u32, s: f32, ray: f32, cloudy: bool, ctot: f32) { // grey absorption and the scatterers of one layer in one band
-  var ext = ray * PP_PS / f32(NL) / 1.0e5 * (9.81 / GRAV); var sc = ext; var sg = 0.0;
+  var ext = ray * ${fl(rd.ray * rd.mw)} * PP_PS / f32(NL) / 1.0e5 * (9.81 / GRAV); var sc = ext; var sg = 0.0;
   if (cloudy && cf[l] > 0.0) {
     let e = pow(cf[l] / ctot, CFPOW); let tl = LEXT * lwp[l] * e; let ti = IEXT * iwp[l] * e;
     ext += tl + ti; sc += LOM[b] * tl + IOM[b] * ti; sg += LG * LOM[b] * tl + IG * IOM[b] * ti;
@@ -499,7 +499,7 @@ var<private> PP_PS: f32;
     let w = select(0.0, min(cldCap, thin * cldWater * qs * dm * 1000.0), c > 0.0); let fi = clamp((263.0 - T) / 25.0, 0.0, 1.0);
     cf[l] = c; lwp[l] = w * (1.0 - fi); iwp[l] = w * fi * 0.5; tot *= 1.0 - c;
     prs[l] = p / 1.0e5; pg[l] = pow(prs[l], NGRAY);
-    U[l] = q * dm; U[${NL}u + l] = co2v * ${fl(Rad.MW[1])} * dm; U[${2 * NL}u + l] = ch4v * ${fl(Rad.MW[2])} * dm; U[${3 * NL}u + l] = O3[l] * ${fl(Rad.MW[3])} * dm; U[${4 * NL}u + l] = dm * ${fl(Rad.MW[4])};
+    U[l] = q * dm; U[${NL}u + l] = co2v * ${fl(Rad.MW[1] * rd.mw)} * dm; U[${2 * NL}u + l] = ch4v * ${fl(Rad.MW[2] * rd.mw)} * dm; U[${3 * NL}u + l] = O3[l] * ${fl(Rad.MW[3] * rd.mw)} * dm; U[${4 * NL}u + l] = dm * ${fl(Rad.MW[4])};
     cont[l] = U[l] * (q * p / 622.0) * exp(1800.0 * (1.0 / T - 1.0 / 296.0));
     tcl[l] = select(0.0, -log(1.0 - c + c * exp(-(LLW * lwp[l] + ILW * iwp[l]))), c > 0.0);
     planck(T, l); planck(select(0.5 * (T + Tprev), T, l == 0u), NL + l); Tprev = T;

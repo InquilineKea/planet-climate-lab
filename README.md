@@ -32,14 +32,28 @@ simplified, resolution is coarse, and runs are short.
 - **Star type**: F2 to M5. The star's temperature sets how much of its light is visible versus
   near-infrared (blackbody, two bands), which changes the albedo of ice, snow, cloud and
   vegetation and the share of sunlight absorbed in the air. Brightness is set separately.
-- **Three-layer ocean** (Ocean layers selector; 1 restores the single slab): mixed layer,
-  500 m thermocline and 3 km deep layer. Only the mixed layer carries currents; the lower layers
+- **Layered ocean with bathymetry** (Ocean layers: 1, 3, 6, 10 or 16): a mixed layer over layers that
+  thicken downward to the deepest sea floor. Only the mixed layer carries currents; the lower layers
   hold heat and exchange it by vertical diffusion (weaker under sea ice), wind-driven Ekman
-  upwelling and downwelling, overturning where a layer is colder than the one below (polar
-  sinking), and slow lateral mixing. The exchange conserves heat to rounding error. Layers:
-  thermocline temperature, deep temperature, upwelling. The lower layers start from a guessed
-  profile and take centuries to equilibrate, so the ocean keeps taking up a few W/m² for the
-  length of any run you will do in a browser. `tools/ocean3.js` prints the layer budget.
+  upwelling and downwelling that fades with depth, overturning where a layer is colder than the one
+  below (polar sinking), and slow lateral mixing. The exchange conserves heat to rounding error.
+  Each column keeps the layers above its sea floor, with the last one cut short there, so shelves
+  are shallow and sills separate deep basins. Modern Earth uses measured depths (ETOPO cell means);
+  generated terrain supplies its own sea floor; other maps get shelves that deepen away from the
+  coasts, or a flat floor. Layers: sea-floor depth, thermocline temperature, bottom-water
+  temperature, upwelling; the section chart can show ocean temperature against depth.
+  **Deep-ocean fast-forward** divides the heat capacity of the lower layers (1 to 200 times) so they
+  settle in years instead of centuries. Bathymetry does not steer the currents.
+  `tools/ocean3.js` and `tools/bathy.js` print the layer budgets.
+- **Terrain specifications**: named settings for the terrain generator (Earth-like, worn-down
+  continents, young mountain chains, high plateaus, island arcs, Mars-like, cratered, super-Earth,
+  water world, flat), each a set of five values: type, relief multiplier, roughness multiplier,
+  land cover and mean ocean depth. All five are also sliders. The values are in `SPECS` in
+  `web/terrain.js`.
+- **Background gas**: air, N2, CO2, H2 or H2/He. It sets the heat capacity and gas constant used
+  throughout (Exner function, lapse rate, terrain blocking, saturation humidity, wave speeds and the
+  time step) and the Rayleigh scattering in the banded radiation. The background gas's own
+  greenhouse absorption (for example H2 collision-induced absorption) is not modelled.
 - **Banded radiation with adjustable composition** (experimental, CPU and GPU, 4 or more levels):
   choose Radiation = Banded to replace the fitted formulas with a two-stream calculation through
   every layer, in 6 shortwave and 11 longwave bands. H2O, CO2, CH4 and O3 absorb; air

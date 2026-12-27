@@ -1,4 +1,4 @@
-// node tools/ocean3.js <world> <days> [key=value ...]: the three-layer ocean. Checks that the layer exchange conserves heat,
+// node tools/ocean3.js <world> <days> [key=value ...]: the layered ocean (ocLayers=3, 6, 10 ...; bathy=flat|auto). Checks that the layer exchange conserves heat,
 // then prints the layer temperatures, the upwelling and the climate every EVERY days (default 30).
 const EBM = require('../web/model.js'), GCM = require('../web/gcm.js'), PRE = require('../web/presets.js');
 const name = process.argv[2] || 'aqua', days = +(process.argv[3] || 360);
@@ -15,8 +15,9 @@ while (done < days) {
   const nd = Math.min(days - done, every); g.resetAcc(); const hb = g.oceanMeans().heat; g.step(nd * g.stepsPerDay); done += nd;
   const s = g.snapshot(), o = s.ocean, m = g.means();
   console.log(`day ${done} (${((Date.now() - t0) / done).toFixed(0)} ms/day) Tair ${s.global.Ta.toFixed(2)} ice ${(s.global.ice * 100).toFixed(1)}% net ${m.global.imbalance.toFixed(1)} | ocean T ${o.t1.toFixed(2)}` +
-    (o.layers === 3 ? ` / ${o.t2.toFixed(2)} / ${o.t3.toFixed(3)}` : '') + ` uptake ${((o.heat - hb) / (nd * 86400)).toFixed(2)} W/m2 maxOHT ${Math.max(...Array.from(m.HO, Math.abs)).toFixed(2)} PW bad ${s.bad}`);
+    (o.layers > 1 ? ' / ' + o.tl.map(x => x.toFixed(2)).join(' / ') : '') + ` uptake ${((o.heat - hb) / (nd * 86400)).toFixed(2)} W/m2 maxOHT ${Math.max(...Array.from(m.HO, Math.abs)).toFixed(2)} PW bad ${s.bad}`);
   if (s.bad) break;
 }
-const s = g.snapshot();
-if (s.to2) for (const j of [1, 5, 9, 13, 17, 18, 22, 26, 30, 34]) console.log(`lat ${(-87.5 + 5 * j).toFixed(1).padStart(6)}  SST ${zm(s.Ts, j).toFixed(1).padStart(6)}  thermocline ${zm(s.to2, j).toFixed(2).padStart(6)}  deep ${zm(s.to3, j).toFixed(2).padStart(6)}  upwelling ${zm(s.ocUp, j).toFixed(3).padStart(7)} m/day`);
+const s = g.snapshot(), o = s.ocean;
+console.log(`mean depth ${o.meanDepth.toFixed(0)} m, deepest ${o.maxDepth.toFixed(0)} m, layer centres (m): ${o.zMid.map(x => x.toFixed(0)).join(' ')}`);
+if (s.to2) for (const j of [1, 5, 9, 13, 17, 18, 22, 26, 30, 34]) console.log(`lat ${(-87.5 + 5 * j).toFixed(1).padStart(6)}  SST ${zm(s.Ts, j).toFixed(1).padStart(6)}  thermocline ${zm(s.to2, j).toFixed(2).padStart(6)}  bottom ${zm(s.to3, j).toFixed(2).padStart(6)}  depth ${zm(s.depth, j).toFixed(0).padStart(5)}  upwelling ${(zm(s.ocUp, j) * 100).toFixed(2).padStart(6)} cm/day`);

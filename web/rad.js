@@ -46,10 +46,10 @@
     /* c: { p, dp, T, q (per layer, top first), Ts, Tair, mu, S, albVis, albNir, co2, ch4 (volume mixing ratios), o3 (per layer),
             g, cf, lwp, iwp (per layer, g/m2 in-cloud), sfrac (per SW band), aer: { tau (per layer at 550 nm), om, g, ang } or null } */
     function column(c) {
-      const g = c.g || GE, { p, dp, T, q } = c;
+      const g = c.g || GE, { p, dp, T, q } = c, ray = c.ray != null ? c.ray : 1, mw = c.mw || 1; // mw: air's molar mass over the background gas's (ppm are by volume)
       for (let l = 0; l < NL; l++) {
         const dm = dp[l] / g; pr[l] = p[l] / P0;
-        U[0][l] = q[l] * dm; U[1][l] = c.co2 * MW[1] * dm; U[2][l] = c.ch4 * MW[2] * dm; U[3][l] = c.o3[l] * MW[3] * dm; U[4][l] = dm * MW[4];
+        U[0][l] = q[l] * dm; U[1][l] = c.co2 * MW[1] * mw * dm; U[2][l] = c.ch4 * MW[2] * mw * dm; U[3][l] = c.o3[l] * MW[3] * mw * dm; U[4][l] = dm * MW[4];
         cont[l] = U[0][l] * (q[l] * p[l] / 622) * Math.exp(1800 * (1 / T[l] - 1 / 296));
         const cf = c.cf ? c.cf[l] : 0; tcl[l] = cf > 0 ? -Math.log(1 - cf + cf * Math.exp(-(LIQ.lw * c.lwp[l] + ICE.lw * c.iwp[l]))) : 0;
         Ti[l] = l ? 0.5 * (T[l] + T[l - 1]) : T[0]; planck(T[l], pfl, l * NLW);
@@ -87,7 +87,7 @@
           const af = aer ? Math.pow(SWLAM[b] / 0.55, -aer.ang) : 0;
           for (let l = 0; l < NL; l++) {
             maj[l] = um[l] * Math.pow(pr[l], B.n); let s = 0; for (const gr of B.gray) s += gr[1] * U[gr[0]][l];
-            let ext = B.ray * dp[l] / P0 * (GE / g), sc = ext, sg = 0; // Rayleigh
+            let ext = B.ray * ray * mw * dp[l] / P0 * (GE / g), sc = ext, sg = 0; // Rayleigh
             const cf = c.cf && !pass ? c.cf[l] : 0;
             if (cf > 0) { const e = Math.pow(cf / ctot, Rad.cfPow), tl = LIQ.ext * c.lwp[l] * e, ti = ICE.ext * c.iwp[l] * e; ext += tl + ti; sc += LIQ.om[b] * tl + ICE.om[b] * ti; sg += LIQ.g * LIQ.om[b] * tl + ICE.g * ICE.om[b] * ti; }
             if (aer && aer.tau[l] > 0) { const ta = aer.tau[l] * af; ext += ta; sc += aer.om * ta; sg += aer.g * aer.om * ta; }

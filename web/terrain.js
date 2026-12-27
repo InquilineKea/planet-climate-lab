@@ -24,7 +24,23 @@
     peak: { name: 'Single mountain at 40°N' },
     wall: { name: 'North-south mountain wall' }
   };
-  function generate(kind, seed, nlat, nlon) {
+  // Named terrain specifications. relief multiplies every height before the sea level is set (so it deepens the basins as
+  // it raises the mountains), rough multiplies the fine-scale part, land is the share of the surface above sea level and
+  // depth is the mean depth the ocean is scaled to (m).
+  const SPECS = {
+    earthlike: { name: 'Earth-like continents', kind: 'continents', relief: 1, rough: 1, land: 29, depth: 3700 },
+    shield: { name: 'Old, worn-down continents', kind: 'continents', relief: 0.4, rough: 0.5, land: 35, depth: 3000 },
+    young: { name: 'Young mountain chains', kind: 'ridged', relief: 1.2, rough: 1.3, land: 30, depth: 4000 },
+    plateau: { name: 'High plateaus', kind: 'continents', relief: 2.2, rough: 0.6, land: 40, depth: 3500 },
+    islands: { name: 'Island arcs in shallow seas', kind: 'archipelago', relief: 0.8, rough: 1.5, land: 10, depth: 1200 },
+    mars: { name: 'Mars-like lowland ocean and giant volcanoes', kind: 'dichotomy', relief: 1.2, rough: 0.8, land: 65, depth: 1500 },
+    moon: { name: 'Cratered basins with small seas', kind: 'craters', relief: 1, rough: 1, land: 75, depth: 800 },
+    superearth: { name: 'Super-Earth: low relief, deep ocean', kind: 'continents', relief: 0.5, rough: 0.8, land: 20, depth: 5000 },
+    waterworld: { name: 'Water world: scattered seamounts, very deep ocean', kind: 'archipelago', relief: 0.6, rough: 1, land: 1, depth: 8000 },
+    flat: { name: 'Flat land and flat sea floor', kind: 'flat', relief: 1, rough: 1, land: 30, depth: 3560 }
+  };
+  function generate(kind, seed, nlat, nlon, opt) {
+    const RL = opt && opt.relief != null ? opt.relief : 1, RG = opt && opt.rough != null ? opt.rough : 1;
     const n = nlat * nlon, h = new Float32Array(n), r = rng(seed * 7919 + 13);
     if (kind === 'flat') return h;
     const big = noise(r, 40, 1, 5, 1.3), fine = noise(r, 60, 5, 16, 1.0), rdg = noise(r, 40, 2.5, 9, 0.8);
@@ -36,7 +52,7 @@
       const la = (-90 + (j + 0.5) * 180 / nlat) * DEG, cl = Math.cos(la), y = Math.sin(la);
       for (let i = 0; i < nlon; i++) {
         const lo = (-180 + (i + 0.5) * 360 / nlon) * DEG, x = cl * Math.sin(lo), z = cl * Math.cos(lo); // z axis through lon 0 on the equator
-        const b = big(x, y, z), f = fine(x, y, z), rg = 1 - Math.abs(rdg(x, y, z));
+        const b = big(x, y, z), f = RG * fine(x, y, z), rg = 1 - Math.abs(rdg(x, y, z));
         let v;
         if (kind === 'continents') v = 1800 * b + 500 * f + 900 * Math.max(0, rg - 0.55) * Math.max(0, b + 0.5);
         else if (kind === 'archipelago') v = 600 * b + 1500 * f;
@@ -55,13 +71,13 @@
         else if (kind === 'peak') { const d = Math.acos(Math.max(-1, Math.min(1, Math.sin(40 * DEG) * y + Math.cos(40 * DEG) * z))) / DEG; v = 5000 * Math.exp(-Math.pow(d / 14, 2)); }
         else if (kind === 'wall') { const lod = lo / DEG * cl, lad = la / DEG; v = 4500 * Math.exp(-Math.pow(lod / 7, 2)) * Math.exp(-Math.pow((lad - 40) / 22, 4)); }
         else v = 0;
-        h[j * nlon + i] = v;
+        h[j * nlon + i] = v * RL;
       }
     }
     return h;
   }
   // geography and height above sea level for a target land fraction (by area)
-  function flood(h, landFrac, nlat, nlon) {
+  function flood(h, landFrac, nlat, nlon, meanDepth) {
     const n = nlat * nlon, idx = Array.from({ length: n }, (_, k) => k).sort((a, b) => h[b] - h[a]);
     const w = new Float64Array(nlat); let tot = 0;
     for (let j = 0; j < nlat; j++) { w[j] = Math.cos((-90 + (j + 0.5) * 180 / nlat) * DEG); tot += w[j] * nlon; }
@@ -72,7 +88,13 @@
     let lo = Infinity; for (let k = 0; k < n; k++) lo = Math.min(lo, h[k]);
     const base = isFinite(sea) ? sea : lo;
     for (let k = 0; k < n; k++) if (landFrac > 0 && h[k] >= sea) { geo[k] = 1; elev[k] = Math.max(0, h[k] - base); }
-    return { geo, elev };
+    // sea floor: depth below sea level, scaled to the requested mean depth (0 on land)
+    const depth = new Float32Array(n); let hi = -Infinity; for (let k = 0; k < n; k++) hi = Math.max(hi, h[k]);
+    const top = isFinite(sea) ? sea : hi; let s = 0, a = 0;
+    for (let k = 0; k < n; k++) if (!geo[k]) { depth[k] = Math.max(0, top - h[k]); s += depth[k] * w[Math.floor(k / nlon)]; a += w[Math.floor(k / nlon)]; }
+    const f = meanDepth && s > 0 ? meanDepth * a / s : 1;
+    for (let k = 0; k < n; k++) if (!geo[k]) depth[k] = Math.min(11000, Math.max(30, depth[k] * f));
+    return { geo, elev, depth };
   }
   // Planet parameters are round, approximate values; unlisted ones keep Earth's.
   const EARTH = { radius: 1, gravity: 1, rotDays: 0.99727, locked: false, yearDays: 365, ecc: 0, psurf: 1, flux: 100, obliquity: 23.5, co2: 0, geoFlux: 0, peri: 283 };
@@ -120,7 +142,7 @@
     wallwave: { name: 'Mountain-wave lab: mountain wall', group: 'Wave experiments', desc: 'An ocean planet with one north-south range from 20°N to 60°N, like the Rockies. Look for the ridge over the mountains and the trough in their lee in the "Z500 eddy" layers.',
       terrain: 'wall', seed: 1, land: 0.03, planet: {} }
   };
-  const api = { KINDS, WORLDS, EARTH, generate, flood };
+  const api = { KINDS, SPECS, WORLDS, EARTH, generate, flood };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ClimateTerrain = api;
 })(typeof self !== 'undefined' ? self : this);
