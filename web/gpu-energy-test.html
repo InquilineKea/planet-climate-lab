@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Planet Climate Lab · energy conservation on the GPU</title>
+<style>body{font:14px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;background:#0d1117;color:#d6dde6}pre{white-space:pre-wrap}</style>
+<h1>Energy conservation on the GPU</h1>
+<p>Runs the full model on the GPU and compares the change in stored energy (air, ocean, land) with the net radiation at the top of the atmosphere. Query: <code>?nlev=8&amp;run=60&amp;fix=1&amp;rad=simple&amp;world=aqua</code></p>
+<pre id="log"></pre>
+<script src="model.js"></script><script src="presets.js"></script><script src="terrain.js"></script><script src="rad-coef.js"></script><script src="rad.js"></script><script src="gcm.js"></script><script src="gpu-dyn.js"></script>
+<script>
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; console.log(s); };
+(async () => {
+  try {
+    const q = new URLSearchParams(location.search), nlev = +(q.get('nlev') || 8), run = +(q.get('run') || 60), nlat = +(q.get('nlat') || 36), nlon = nlat * 2;
+    const a = await navigator.gpu.requestAdapter(); if (!a) throw new Error('no WebGPU adapter');
+    const dev = await a.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: a.limits.maxStorageBufferBindingSize, maxBufferSize: a.limits.maxBufferSize } });
+    dev.addEventListener('uncapturederror', (e) => log('GPU error: ' + e.error.message));
+    const geo = ClimatePresets.IDEALIZED[q.get('world') || 'aqua'].make(nlat, nlon), e = ClimateModel.createModel({}, geo);
+    for (let y = 0; y < 40; y++) e.stepYear();
+    const g = ClimateGCM.createGCM({ nlev, nlat, nlon, radScheme: q.get('rad') || 'simple', energyFix: +(q.get('fix') || 1), dayNight: q.get('daynight') === '1' }, geo, e.state());
+    const drv = await GPUDyn.createGPUDyn(g, dev, { physics: true }), adv = async (days) => { const steps = Math.ceil(days * g.stepsPerDay / drv.chunk) * drv.chunk; for (let d = 0; d < steps; d += drv.chunk * 8) await drv.advance(Math.min(drv.chunk * 8, steps - d)); return steps * g.dt; };
+    await adv(20);
+    const e0 = g.totalEnergy(); g.resetAcc(); const t0 = performance.now(), sec = await adv(run), e1 = g.totalEnergy(), m = g.means(), s = g.snapshot();
+    log(`levels ${nlev}, ${q.get('rad') || 'simple'} radiation, fixer ${g.params.energyFix ? 'on' : 'off'}: T ${s.global.Ta.toFixed(2)} C, storage change ${((e1 - e0) / sec).toFixed(2)} W/m2, TOA net ${m.global.imbalance.toFixed(2)} W/m2, residual ${((e1 - e0) / sec - m.global.imbalance).toFixed(2)} W/m2, fixer heating now ${g.fix.rate.toFixed(2)} W/m2, ${((performance.now() - t0) / run).toFixed(0)} ms per model day, bad ${s.bad}`);
+    log('done');
+  } catch (err) { log('FAILED: ' + err.message); }
+})();
+</script>

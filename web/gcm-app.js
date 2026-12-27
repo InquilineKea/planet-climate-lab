@@ -675,6 +675,7 @@
       st.push([`${sg(f.lw, 1)} / ${sg(-f.alb * 0.25 * params().S0, 1)} W/m²`, 'Gases and aerosol on a reference column: heat trapped / sunlight absorbed by the planet']);
       st.push([`${sg(f.sfc, 1)} W/m²`, 'Same column: sunlight reaching the surface']);
     }
+    if (snap.fix && Math.abs(snap.fix.rate) > 0.005) st.push([`${snap.fix.rate >= 0 ? '+' : '−'}${Math.abs(snap.fix.rate).toFixed(1)} W/m²`, 'Energy fixer: heating that cancels what the numerics create or lose']);
     if (snap.ocean && snap.ocean.layers > 1) {
       const o = snap.ocean, d = o.t3 != null;
       st.push([`${o.t1.toFixed(1)} / ${o.t2.toFixed(1)}${d ? ' / ' + o.t3.toFixed(1) : ''} °C`, `Ocean: mixed layer / ${d ? `to ${Math.round(o.thermoZ)} m / below` : 'below'}`]);

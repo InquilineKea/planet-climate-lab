@@ -74,6 +74,9 @@
     cpAir: 1004, rAir: 287, rayScale: 1,
     dayNight: false,     // resolve day and night even on a fast rotator (otherwise sunlight is averaged over the day)
     ClDay: 8e5,          // J m-2 K-1, land heat capacity used with dayNight: the 0.4 m of soil that follows the daily cycle
+    // global energy fixer (as in CAM): the dynamical core does not conserve energy exactly, so the energy the model
+    // gains or loses beyond the radiation at the top of the atmosphere is measured and removed as uniform heating of the air
+    energyFix: 1, fixDays: 2, fixCloseDays: 10, // averaging time of the measured leak; time over which an accumulated error is paid back
     nlev: 2,             // number of equal-mass levels (even)
     // banded two-stream radiation (rad.js), multi-level runs only. co2 above stays a multiple of 280 ppm
     radScheme: 'simple', // 'banded': gas-by-gas bands with clouds and aerosols instead of the fitted formulas
@@ -1136,15 +1139,59 @@
 
     // ---- driver --------------------------------------------------------------------------------
     const stepsPerDay = Math.round(86400 / dt);
+    // energy stored in the air (enthalpy, latent heat, kinetic), the ocean (all layers, with sea ice) and the land, J per m2 of planet
+    function totalEnergy() {
+      const cw = CW / Math.max(1, p.ocAccel); let e = 0, w = 0;
+      for (let j = 0; j < nlat; j++) {
+        let r = 0;
+        for (let i = 0; i < nlon; i++) {
+          const k = j * nlon + i, ip = j * nlon + (i + 1 === nlon ? 0 : i + 1);
+          for (let l = 0; l < NL; l++) {
+            const uc = 0.5 * (u[l][k] + u[l][ip]), vc = 0.5 * (v[l][k] + v[l][k + nlon]);
+            r += MASS * (CP * th[l][k] * PI[l] + LV * (CLASSIC ? (l === NB ? q[k] : 0) : qL[l][k]) + 0.5 * (uc * uc + vc * vc));
+          }
+          if (geo[k] === LAND) r += p.Cl * Tl[k]; else { r += E[k]; for (let m = 0; m < nz[k]; m++) r += cw * hL[m][k] * To[m][k]; }
+        }
+        e += r * cosc[j]; w += cosc[j] * nlon;
+      }
+      return e / w;
+    }
+    // budget (p.budget): J m-2 gained in each part of the time step; "physics" is net of the radiation at the top of the atmosphere
+    const bud = { dynamics: 0, physics: 0, oceanCurrents: 0, filter: 0, oceanMixing: 0, toa: 0, t: 0 };
+    function toaNow() { let s = 0, w = 0; for (let j = 0; j < nlat; j++) { let r = 0; for (let i = 0; i < nlon; i++) r += asrF[j * nlon + i] - olrF[j * nlon + i]; s += r * cosc[j]; w += cosc[j] * nlon; } return s / w; }
+    // ---- energy fixer ----
+    const fix = { rate: 0, leak: 0, deficit: 0, e0: NaN, toa: 0, heat: 0, t: 0, rev: -1, lastToa: NaN }; // rate: W m-2 of uniform heating now applied
+    const FIXN = 16, colHeat = PS / G * CP; // J m-2 K-1 of the whole air column
+    function fixApply(m) { // uniform temperature change of the air for m steps of the present rate
+      if (!fix.rate) return; const dT = fix.rate * m * dt / colHeat;
+      for (let l = 0; l < NL; l++) { const T = th[l], a = dT / PI[l]; for (let k = 0; k < n; k++) T[k] += a; }
+      fix.heat += fix.rate * m * dt;
+    }
+    function fixUpdate() { // close a window: what the model gained beyond the radiation and the fixer's own heating is the leak
+      const e1 = totalEnergy();
+      if (fix.rev === stRev && isFinite(fix.e0) && fix.t > 0) {
+        const leak = (e1 - fix.e0 - fix.toa - fix.heat) / fix.t, a = Math.min(1, fix.t / (p.fixDays * 86400));
+        fix.leak += a * (leak - fix.leak); fix.deficit += e1 - fix.e0 - fix.toa;
+        fix.rate = Math.max(-30, Math.min(30, -fix.leak - fix.deficit / (p.fixCloseDays * 86400)));
+      }
+      fix.e0 = e1; fix.toa = 0; fix.heat = 0; fix.t = 0; fix.rev = stRev;
+    }
     function step(nsteps) {
+      const B = !!p.budget, FX = p.energyFix && !p.noPhys;
       for (let s = 0; s < nsteps; s++) {
-        if (nstep % stepsPerDay === 0) { oceanDiffusion(86400); oceanDeep(86400); }
+        let e0 = B ? totalEnergy() : 0, e1;
+        if (nstep % stepsPerDay === 0) { oceanDiffusion(86400); oceanDeep(86400); if (B) { e1 = totalEnergy(); bud.oceanMixing += e1 - e0; e0 = e1; } }
         if (nstep % (diurnal ? 4 : stepsPerDay) === 0) setSolar();
         dynStep();
+        if (B) { e1 = totalEnergy(); bud.dynamics += e1 - e0; e0 = e1; }
         if (!p.noPhys) physics();
+        if (B) { e1 = totalEnergy(); const f = (toaNow() + p.geoFlux) * dt; bud.physics += e1 - e0 - f; bud.toa += f; e0 = e1; }
         if (nstep % 2 === 1 && !p.noPhys) oceanStep(2 * dt);
+        if (B) { e1 = totalEnergy(); bud.oceanCurrents += e1 - e0; e0 = e1; }
         if (nstep % 16 !== 0 && !p.noPhys) { for (let f = 0; f < NL; f++) filt(th[f], wC, nlat); }
         if (nstep % 16 === 0) { for (let f = 0; f < NL; f++) { filt(u[f], wC, nlat); filt(v[f], wE, nlat + 1); filt(th[f], wC, nlat); } filt(eta, wC, nlat); }
+        if (B) { e1 = totalEnergy(); bud.filter += e1 - e0; bud.t += dt; }
+        if (FX) { fixApply(1); fix.toa += (toaNow() + p.geoFlux) * dt; fix.t += dt; if (nstep % FIXN === FIXN - 1) fixUpdate(); }
         if (nstep % 8 === 0) accumulate();
         nstep++; time += dt; acc.t += dt;
       }
@@ -1203,7 +1250,7 @@
         zed, zedM: f32(zedM), om,
         time, year: time / yearSec, bad, orb: Object.assign({}, orb), global: { Ta: gT / gW, ice: gI / gW, imbalance: gImb / gW },
         Ts: f32(Ts), Ta: f32(TaC), ul, vl, uu, vu, uc, vc, ice, z, psa, sol: f32(sol2), t500, precip: pr, q: Float32Array.from(q, x => x * 1000),
-        to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, depth: f32(depth), ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(), gasF,
+        to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, depth: f32(depth), ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(), gasF, fix: { rate: fix.rate, leak: fix.leak },
         cloud: f32(cloud), soil: Float32Array.from(Wsoil, x => x / p.soilMax)
       };
     }
@@ -1271,6 +1318,7 @@
       const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)) - gasLw, near = (1 - sig[NB]) / 0.25, rb = (p.radLow - 0.5) * 8, dmin = p.dthMin / (PIC1 - PIC0);
       let NS = 0; for (let l = 0; l < NL; l++) if (sig[l] >= 0.8) NS++;
       return {
+        efix: p.energyFix ? fix.rate * dt / colHeat : 0,
         Abase, olrCold: (p.A - 80 * p.B) * Math.max(0.2, Abase / p.A), B: p.B, Blocal: p.Blocal, tN, tS, windMax: p.windMax,
         qSR: 1 - (1 - p.qSurfRatio) * near, wF: 1 - (1 - p.windFrac) * near, rb, ra: 1 - rb / 2, rst: Math.min(1, dt / (p.tauStrat * 86400)),
         kmix: Math.min(0.25, p.mixDepth * p.mixDepth * NL * NL * dt / (p.tauMix * 86400)), LC: LV / CP, dmin, dmax: dmin * p.invMax, rinv: Math.min(0.5, dt / (p.tauInv * 86400)),
@@ -1293,6 +1341,10 @@
       for (let k = 0; k < n; k++) if (geo[k] !== LAND) E[k] += dE[k];
       const ns = Math.max(1, Math.ceil(m * dt / (p.ocDt || 1800))); // ocean sub-steps of at most half an hour (the layer depth is polar-filtered every step)
       for (let s = 0; s < ns; s++) oceanStep(m * dt / ns);
+      if (p.energyFix) { // the GPU applied fix.rate through the physics (efix); the radiation over the chunk is taken from its two ends
+        const tn = toaNow() + p.geoFlux; fix.toa += 0.5 * (tn + (isFinite(fix.lastToa) ? fix.lastToa : tn)) * m * dt; fix.lastToa = tn;
+        fix.heat += fix.rate * m * dt; fix.t += m * dt; fixUpdate();
+      }
       let sn = 0, ss = 0, sw = 0;
       for (let j = 0; j < nlat; j++) {
         let a = 0; for (let i = 0; i < nlon; i++) a += TaC[j * nlon + i];
@@ -1313,7 +1365,7 @@
       hydro(); accumulate();
       nstep += m; time += m * dt; acc.t += m * dt;
     }
-    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D, To, depth, hL, nz }, oceanDeep, oceanMeans, radCRE,
+    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, uo, vo, ho, D, To, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
       gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC }, rad: { on: BAND, every: radEvery, nr: NR, ray: p.rayScale, mw: 287 / RD, pre: gpuRadPre, cpu: { step: radStep, H: radH, sw: radSw, l0: radL0, kl: radKl, wBar }, G, o3: radIn && radIn.o3, sfrac: radIn && radIn.sfrac, aer: radIn && radIn.aer }, fixed: { rAv, rAn, rMu, geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
       // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
       dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, EPS, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };

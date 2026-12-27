@@ -76,6 +76,12 @@ simplified, resolution is coarse, and runs are short.
   too cold: outgoing heat was 15 W/m2 too low with 4 levels and 5 with 8 on a reference column.
   `tools/energy.js` compares the change in stored energy with the net radiation at the top of the
   atmosphere, and `tools/cre.js` prints the cloud radiative effect.
+- **Global energy fixer**: the dynamical core does not conserve energy exactly (it creates 1 to 3
+  W/m2 with 4 or more levels and loses about 1.6 with 2; the cause is not identified). As CAM does,
+  the model measures what it gains or loses beyond the radiation at the top of the atmosphere and
+  removes it as uniform heating of the air, on CPU and GPU. With it the stored energy follows the
+  radiation to within 0.1 W/m2 over 60 days. `energyFix: 0` turns it off; `tools/leak.js` shows
+  which part of the time step the energy comes from, and `web/gpu-energy-test.html` checks the GPU.
 - **Background gas**: air, N2, CO2, H2 or H2/He. It sets the heat capacity and gas constant used
   throughout (Exner function, lapse rate, terrain blocking, saturation humidity, wave speeds and the
   time step) and the Rayleigh scattering in the banded radiation. The background gas's own

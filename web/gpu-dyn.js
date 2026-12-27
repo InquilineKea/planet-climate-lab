@@ -292,7 +292,7 @@ fn qsat(T: f32, p: f32) -> f32 {
       let dq = (qq - qs_) / (1.0 + LV * LV * qs_ / (CP * RV * T1k * T1k));
       qq -= dq; pr += dq; t1 += LV * dq / (CP * PI1);
     }
-    S[oT + k] = t0; S[bT1 + k] = t1; S[oQB + k] = qq; qs = qs_;
+    S[oT + k] = t0 + efix / PI0; S[bT1 + k] = t1 + efix / PI1; S[oQB + k] = qq; qs = qs_;
   } else {
     var cT: array<f32, ${NL}>; var cQ: array<f32, ${NL}>; var cZ: array<f32, ${NL}>; var cD: array<f32, ${NL}>;
     for (var l = 0u; l < NL; l++) { cT[l] = S[oT + l * N + k] * C[cPI + l]; cQ[l] = S[oQ + l * N + k]; }
@@ -354,7 +354,7 @@ ${BAND ? `    for (var l = 0u; l < NL; l++) { cT[l] += RD[l * N + k] * dt; }
       let T = cT[l]; let qsl = qsat(T, C[cSig + l] * PS);
       if (cQ[l] > qsl) { let dq = (cQ[l] - qsl) / (1.0 + LC * LV * qsl / (RV * T * T)); cQ[l] -= dq; pr += dq; cT[l] += LC * dq; }
       if (l == lq) { qs = qsl; }
-      S[oT + l * N + k] = cT[l] / C[cPI + l]; S[oQ + l * N + k] = cQ[l];
+      S[oT + l * N + k] = (cT[l] + efix) / C[cPI + l]; S[oQ + l * N + k] = cQ[l];
     }
     qq = cQ[lq];
   }
