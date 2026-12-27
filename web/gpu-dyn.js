@@ -214,6 +214,8 @@ const oQB: u32 = ${oQ + QB * n}u;
 @group(0) @binding(5) var<storage, read> PP: array<f32>;
 ${BAND ? `@group(0) @binding(6) var<storage, read> RD: array<f32>;
 const rSw: u32 = ${2 * NL * n}u; const rL0: u32 = ${(2 * NL + 1) * n}u; const rKl: u32 = ${(2 * NL + 2) * n}u; const rTs: u32 = ${(2 * NL + 3) * n}u;` : ''}
+fn satTop(sg: f32) -> f32 { let s0 = PP[${PN.indexOf("stratRH")}]; return s0 + (1.0 - s0) * clamp((sg - 0.1) / 0.2, 0.0, 1.0); }
+fn satIce(T: f32) -> f32 { if (T >= 273.16 || PP[${PN.indexOf("iceSat")}] <= 0.0) { return 1.0; } return 1.0 - min(1.0, (273.16 - T) / 20.0) * (1.0 - exp(-0.0098 * (273.16 - T))); }
 fn qsat(T: f32, p: f32) -> f32 {
   let es = 610.78 * exp(min(17.27 * (T - 273.15) / (T - 35.85), 80.0));
   return min(0.3, ${fl(d.EPS)} * es / max(p - ${fl(1 - d.EPS)} * es, 1.0));
@@ -334,6 +336,11 @@ ${BAND ? `    for (var l = 0u; l < NL; l++) { cT[l] += RD[l * N + k] * dt; }
         for (var l = nb - nsrc; l >= top; l--) { cT[l] += f * cD[l]; }
         for (var l = nb; l > nb - nsrc; l--) { cQ[l] -= dq * cQ[l] / qsum; }
         pr += dq;
+        if (convDry > 0.0 && top < nb - nsrc + 1) { // sinking between the clouds dries each layer up to the cloud top
+          let M = min(0.5, convDry * f32(nsrc) * dq / qsum); let det = min(M * rhCrit * satIce(cT[top]) * satTop(C[cSig + u32(top)]) * qsat(cT[top], C[cSig + u32(top)] * PS), 0.5 * dq);
+          for (var l = nb - nsrc + 1; l > top; l--) { let fl = M * cQ[l - 1]; cQ[l] += fl; cQ[l - 1] -= fl; }
+          cQ[top] += det; pr -= det; cT[top] -= LC * det;
+        }
       }
     }
     for (var it = 0; it < 2; it++) { // minimum stratification, conserving enthalpy
@@ -352,7 +359,8 @@ ${BAND ? `    for (var l = 0u; l < NL; l++) { cT[l] += RD[l * N + k] * dt; }
     let lq = u32(LQ);
     for (var l = 0u; l < NL; l++) { // large-scale condensation
       let T = cT[l]; let qsl = qsat(T, C[cSig + l] * PS);
-      if (cQ[l] > qsl) { let dq = (cQ[l] - qsl) / (1.0 + LC * LV * qsl / (RV * T * T)); cQ[l] -= dq; pr += dq; cT[l] += LC * dq; }
+      let qc = rhCrit * satIce(T) * satTop(C[cSig + l]) * qsl;
+      if (cQ[l] > qc) { let dq = (cQ[l] - qc) / (1.0 + rhCrit * LC * LV * qsl / (RV * T * T)); cQ[l] -= dq; pr += dq; cT[l] += LC * dq; }
       if (l == lq) { qs = qsl; }
       S[oT + l * N + k] = (cT[l] + efix) / C[cPI + l]; S[oQ + l * N + k] = cQ[l];
     }
@@ -428,6 +436,8 @@ const CFPOW: f32 = ${fl(Rad.cfPow)};
 ${A('U', 5 * NR)} ${A('prs', NR)} ${A('pg', NR)} ${A('cont', NR)} ${A('tcl', NR)} ${A('cf', NR)} ${A('lwp', NR)} ${A('iwp', NR)} ${A('maj', NR)} ${A('base', NR)}
 ${A('PF', (2 * NR + 2) * NLW)} ${A('tt', NR)} ${A('src', NR)} ${A('srd', NR)} ${A('lwUp', L1)} ${A('lwDn', L1)} ${A('swUp', L1)} ${A('swDn', L1)}
 ${A('sTau', NR)} ${A('sG', NR)} ${A('Rdir', NR)} ${A('Ttot', NR)} ${A('Rdif', NR)} ${A('Tdif', NR)} ${A('Tb', NR)} ${A('Rb', L1)} ${A('Rbd', L1)}
+fn satTop(sg: f32) -> f32 { let s0 = PP[${PN.indexOf("stratRH")}]; return s0 + (1.0 - s0) * clamp((sg - 0.1) / 0.2, 0.0, 1.0); }
+fn satIce(T: f32) -> f32 { if (T >= 273.16 || PP[${PN.indexOf("iceSat")}] <= 0.0) { return 1.0; } return 1.0 - min(1.0, (273.16 - T) / 20.0) * (1.0 - exp(-0.0098 * (273.16 - T))); }
 fn qsat(T: f32, p: f32) -> f32 {
   let es = 610.78 * exp(min(17.27 * (T - 273.15) / (T - 35.85), 80.0));
   return min(0.3, ${fl(d.EPS)} * es / max(p - ${fl(1 - d.EPS)} * es, 1.0));
@@ -494,7 +504,7 @@ var<private> PP_PS: f32;
   var tot = 1.0; var Tprev = 0.0;
   let cLow = clamp(cldLow + cldStab * (S[oT + u32(cldLev) * N + k] - ts - cldLts), 0.05, cldMax);
   for (var l = 0u; l < NL; l++) {
-    let sg = C[cSig + l]; let T0 = S[oT + l * N + k] * C[cPI + l]; let qs = qsat(T0, sg * PS); let qv = S[oQ + l * N + k]; let rh = qv / qs;
+    let sg = C[cSig + l]; let T0 = S[oT + l * N + k] * C[cPI + l]; let qs = qsat(T0, sg * PS); let qv = S[oQ + l * N + k]; let rh = qv / (qs * satIce(T0) * satTop(sg));
     var c = 0.0;
     if (sg > 0.12) {
       let x = 1.0 - sqrt(1.0 - clamp((rh - cldRH) / (1.0 - cldRH), 0.0, 1.0)); let la = select(l - 1u, 0u, l == 0u);

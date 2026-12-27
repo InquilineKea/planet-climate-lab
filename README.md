@@ -121,6 +121,25 @@ simplified, resolution is coarse, and runs are short.
   removes it as uniform heating of the air, on CPU and GPU. With it the stored energy follows the
   radiation to within 0.1 W/m2 over 60 days. `energyFix: 0` turns it off; `tools/leak.js` shows
   which part of the time step the energy comes from, and `web/gpu-energy-test.html` checks the GPU.
+- **Humidity above the boundary layer** (multi-level atmosphere, CPU and GPU): convection used to heat
+  the air aloft without drying it, so the middle and upper troposphere sat at 60 to 98% relative
+  humidity and clear skies lost about 15 W/m2 too little heat. Now (1) the air that sinks between
+  convective clouds carries each layer's drier air downward (`convDry`), (2) a cell rains out at 90% of
+  saturation (`rhCrit`), over ice below freezing (`iceSat`), and (3) the topmost air is dried as if it
+  had passed a colder tropopause than the model resolves (`stratRH`). Tropical and subtropical air
+  at 450 to 700 hPa is now at 33 to 55%, and aquaplanet clear-sky outgoing heat rose from 252 to
+  268 W/m2 near 19 C. `tools/prof.js` prints the profiles.
+- **Ocean heat uptake**: Modern Earth used to gain 8 to 12 W/m2 for decades while its surface cooled,
+  because the ocean drew heat down in three ways that are now limited: the heat and salt of the deep
+  currents are carried by their overturning part only (`ocMocGyre`), sinking water leaves its heat in
+  the layer above when it crosses a density step (`ocSinkDrho`), and upwelling draws water from just
+  under the mixed layer, not from the middle of a thick layer (`ocEntrain`). With the surface no
+  longer cooled from below, the Simple radiation's outgoing heat was raised (`A` 191.7 to 197.2).
+  Modern Earth at 5 degrees and 8 levels on GPU: Simple radiation settles at 14.2 C with the top of
+  the atmosphere within 0.1 W/m2 by year 8; Banded is at 14.3 C and about +2 W/m2 at year 5. The
+  price: the overturning is weaker (about 10 Sv and 1.3 PW on Modern Earth, from 20 Sv and 2.2 PW),
+  it still sinks in the subtropics, not near the poles, and the aquaplanet and Pangaea now lose 3 to
+  6 W/m2 at their starting temperature, so they settle cooler than before. `tools/ocheat.js` shows where the heat goes.
 - **Deep currents (overturning)**: with more than one ocean layer, the density of every layer (from
   its temperature) sets the pressure at depth, and currents follow from a balance of pressure
   gradient, Coriolis force and friction (frictional-geostrophic, as in GOLDSTEIN-type models). Only
@@ -166,8 +185,8 @@ simplified, resolution is coarse, and runs are short.
   (cloud cover rises as 1 - sqrt(1 - x) of the humidity above `cldRH`, after Sundqvist; low cloud follows
   lower-tropospheric stability, theta near 700 hPa minus surface temperature, after Klein & Hartmann,
   so cool subsiding oceans and polar inversions are cloudier than warm unstable ones; convective cloud
-  follows rain). This changes where cloud sits, not the global total: the shortwave cloud effect is still
-  about -65 to -78 W/m2 against roughly -47 for Earth,
+  follows rain). The shortwave cloud effect is about -56 to -63 W/m2 and the longwave about +24 to +28,
+  against roughly -47 and +28 for Earth,
   aerosols act on sunlight only, and gas amounts far outside the fitted range (CO2 35 ppm to
   1.8%) are extrapolated. `node tools/rad/check.js tools/rad/ref_check.json` compares against the reference columns,
   `node tools/rad/forcing.js` prints single-column forcings, `node tools/radrun.js aqua 90`

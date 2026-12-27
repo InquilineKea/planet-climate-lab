@@ -21,7 +21,12 @@
     filterLat: 45,       // polar Fourier filter poleward of this latitude
     tauDragOcean: 1.2, tauDragLand: 0.6, // days, lower-level Rayleigh drag
     dthMin: 26,          // K, minimum theta(250) - theta(750): unresolved dry stabilisation
+    A: 197.2,            // W m-2, outgoing heat at 0 C in the Simple radiation (the energy-balance model's own value is 191.7; raised so that Modern Earth settles near its observed temperature)
     tauConv: 4,          // hours
+    convDry: 0.5,        // sinking between convective clouds dries the layers they pass (0 = off; multi-level only)
+    iceSat: 1,           // below freezing, rain-out and cloud use saturation over ice (0 = over liquid water at every temperature)
+    stratRH: 0.1,        // rain-out humidity of the topmost air relative to the rest (cold trap at the tropopause)
+    rhCrit: 0.9,           // relative humidity at which a grid cell starts to rain (multi-level only)
     ascentEff: 0.7,      // fraction of ascending vapour that condenses aloft
     Cd: 1.3e-3, gust: 3, windFrac: 0.8,
     blRH: 0.82,          // near-surface air is at least this humid relative to the sea surface
@@ -42,11 +47,15 @@
     ocKv: 1e-5,          // vertical diffusivity, m2 s-1
     ocKhTop: 1000, ocKhDeep: 500, // lateral mixing just under the mixed layer and in the deepest layer, m2 s-1
     ocMoc: 0.3,          // strength of the density-driven currents through all ocean layers (overturning circulation); 0 leaves only the mixed layer moving
+    ocMocGyre: 0,        // share of the east-west and gyre part of those currents that carries heat and salt (the overturning part always does)
     ocSalt: 35,          // mean ocean salinity (g/kg); 0 is a fresh-water ocean. Salinity changes with evaporation, rain and sea ice, moves with the water, and makes it denser
     ocSaltBeta: 0.78,    // density added per g/kg of salt (kg m-3)
     ocMocOht: 0.5,       // with those currents on, the parameterised mixed-layer heat transport (oht) is scaled by this
     ocMocFric: 1 / (3 * 86400), ocMocRelax: 0.3, ocMocMax: 0.2, // their friction (s-1), daily relaxation toward balance, and speed limit (m s-1)
     ocAccel: 1,          // fast-forward for the layers under the mixed layer: their heat capacity is divided by this
+    ocInitScale: 400,    // m, depth over which the starting ocean temperature fades from the surface value to cold bottom water
+    ocEntrain: 50,       // m below the mixed layer from which upwelling water is drawn
+    ocSinkDrho: 0.1,     // kg m-3, density step across which sinking water stops carrying its heat and salt down
     ocConvDays: 5,       // time for sinking cold water to mix two layers
     ocWScale: 721.35,    // m, depth over which the up/downwelling fades below the mixed layer (half at 500 m)
     ocIceMix: 0.3,       // vertical mixing under sea ice relative to open water (fresh surface layer)
@@ -109,7 +118,7 @@
     cldRH: 0.5,          // relative humidity at which layer cloud starts to form
     cldMax: 0.85,        // largest layer cloud fraction, reached where the air rises faster than cldOmega
     cldOmega: 0.1,       // Pa s-1
-    cldLow: 0.65, cldBack: 0.05, // background cloud fraction of saturated air below sigma 0.75, and above
+    cldLow: 0.45, cldBack: 0.15, // background cloud fraction of saturated air below sigma 0.75, and above
     // low cloud follows the stability of the lower troposphere (potential temperature near 700 hPa minus the surface
     // temperature, after Klein & Hartmann 1993): cldLow holds at cldLts kelvin and changes by cldStab per kelvin
     cldStab: 0.03, cldLts: 17,
@@ -143,6 +152,8 @@
     const p = Object.assign({}, EBM.DEFAULTS, GDEFAULTS, userParams || {});
     const CP = p.cpAir, RD = p.rAir, KAP = RD / CP, EPS = RD / RV, GASC = Math.sqrt(RD / 287); // GASC: wave speeds relative to air's
     const PIC0 = Math.pow(0.25, KAP), PIC1 = Math.pow(0.75, KAP);
+    // below freezing, vapour condenses on ice, which saturates at a lower humidity than liquid water: this is the ratio of the two
+    const satIce = (T) => T >= 273.16 || !(p.iceSat > 0) ? 1 : 1 - Math.min(1, (273.16 - T) / 20) * (1 - Math.exp(-0.0098 * (273.16 - T)));
     const qsat = (T, pp) => { const es = 610.78 * Math.exp(17.27 * (T - 273.15) / (T - 35.85)); return Math.min(0.3, EPS * es / Math.max(pp - (1 - EPS) * es, 1)); };
     p.cExt *= GASC;
     const CT = Math.min(p.ClTop, 0.5 * p.Cl), CD = p.Cl - CT;
@@ -261,7 +272,7 @@
     }
     function layerT(k, l) { // starting profile: the surface temperature fading to cold bottom water; all at freezing under a frozen start
       const t1 = p.Tf + Math.max(E[k], 0) / Co, tb = Math.min(p.startTa != null ? p.Tf : p.Tf + 3, Math.max(t1, p.Tf));
-      return tb + (t1 - tb) * Math.exp(-(zMid[l] - ML) / 300);
+      return tb + (t1 - tb) * Math.exp(-(zMid[l] - ML) / p.ocInitScale);
     }
     function setLayers(fresh) { // thickness of every layer in every column; layers that appear take the starting profile
       for (let k = 0; k < n; k++) {
@@ -653,6 +664,9 @@
     }
     const rAv = F(), rAn = F(), rMu = F();
     function gpuRadPre() { const c = { mu: 0, albVis: 0, albNir: 0 }; for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) { const k = j * nlon + i; radSfc(c, k, j); rAv[k] = c.albVis; rAn[k] = c.albNir; rMu[k] = c.mu; } }
+    // the air above the weather layer passed through a colder level than any the model has and was dried there: its
+    // rain-out humidity falls from 1 at sigma 0.3 to stratRH at sigma 0.1
+    const satTop = new Float64Array(NL); for (let l = 0; l < NL; l++) satTop[l] = CLASSIC ? 1 : p.stratRH + (1 - p.stratRH) * Math.min(1, Math.max(0, (sig[l] - 0.1) / 0.2));
     let cldLev = 0; for (let l = 1; l < NL; l++) if (Math.abs(sig[l] - 0.7) < Math.abs(sig[cldLev] - 0.7)) cldLev = l; // level nearest 700 hPa
     function radStep() {
       const c = radIn, hk = G / (CP * PS / NL);
@@ -665,7 +679,7 @@
         let tot = 1; radProfile(k, c);
         const cLow = Math.min(p.cldMax, Math.max(0.05, p.cldLow + p.cldStab * (th[cldLev][k] - ts - p.cldLts)));
         for (let l = 0; l < NL; l++) {
-          const qs = qsat(th[l][k] * PI[l], sig[l] * PS), rh = qL[l][k] / qs;
+          const Tl_ = th[l][k] * PI[l], qs = qsat(Tl_, sig[l] * PS), rh = qL[l][k] / (qs * satIce(Tl_) * satTop[l]);
           let cf = 0;
           if (sig[l] > 0.12) {
             const x = 1 - Math.sqrt(1 - Math.min(1, Math.max(0, (rh - p.cldRH) / (1 - p.cldRH)))), up = Math.min(1, Math.max(0, 0.5 * (wBar[l][k] + wBar[l ? l - 1 : 0][k]) * wSc)), c0 = sig[l] > 0.75 ? cLow : p.cldBack;
@@ -832,6 +846,13 @@
                 for (let l = NB - NS; l >= top; l--) cT[l] += f * cD[l];
                 for (let l = NB; l > NB - NS; l--) cQ[l] -= dq * cQ[l] / qsum;
                 pr += dq;
+                // the air that rose sinks again between the clouds: each layer up to the cloud top takes the drier air of the
+                // layer above, and the cloud top receives the saturated outflow (its water comes off the rain, with its heat)
+                if (p.convDry > 0 && top < NB - NS + 1) {
+                  const M = Math.min(0.5, p.convDry * NS * dq / qsum), det = Math.min(M * p.rhCrit * satIce(cT[top]) * satTop[top] * qsat(cT[top], sig[top] * PS), 0.5 * dq);
+                  for (let l = NB - NS + 1; l > top; l--) { const fl = M * cQ[l - 1]; cQ[l] += fl; cQ[l - 1] -= fl; }
+                  cQ[top] += det; pr -= det; cT[top] -= LC * det;
+                }
               }
             }
             // minimum stratification (unresolved dry and shallow mixing), conserving enthalpy
@@ -846,7 +867,8 @@
             // large-scale condensation
             for (let l = 0; l < NL; l++) {
               const T = cT[l], qsl = qsat(T, sig[l] * PS);
-              if (cQ[l] > qsl) { const dq = (cQ[l] - qsl) / (1 + LC * LV * qsl / (RV * T * T)); cQ[l] -= dq; pr += dq; cT[l] += LC * dq; }
+              const qc = p.rhCrit * satIce(T) * satTop[l] * qsl; // a grid cell rains before its mean humidity reaches saturation, since part of it is already saturated
+              if (cQ[l] > qc) { const dq = (cQ[l] - qc) / (1 + p.rhCrit * LC * LV * qsl / (RV * T * T)); cQ[l] -= dq; pr += dq; cT[l] += LC * dq; }
               if (l === LQ) qs = qsl;
               th[l][k] = cT[l] / PI[l]; qL[l][k] = cQ[l];
             }
@@ -1009,8 +1031,11 @@
           const m = Math.max(-0.3, Math.min(0.3, wEk[k] * dto / ML)), x = Math.abs(m) * Co; // share of the mixed layer exchanged this step
           for (let l = 0; l < nk; l++) {
             const xi = Math.min(wI[l] * x, 0.3 * oC[l] * oC[l + 1] / (oC[l] + oC[l + 1]));
-            if (m > 0) { const a = xi * (oT[l + 1] - oT[l]), b = xi * (oS[l + 1] - oS[l]); oQ[l] += a; adv += a * cosc[j]; oQs[l] += b; advS += b * cosc[j]; }
-            else { const a = xi * (oT[l] - oT[l + 1]), b = xi * (oS[l] - oS[l + 1]); oQ[l + 1] += a; adv += a * cosc[j]; oQs[l + 1] += b; advS += b * cosc[j]; }
+            // rising water reaches the mixed layer from just under it (ocEntrain metres down a straight profile to the middle of
+            // the layer below), not from the middle of a thick layer; sinking water only carries heat across layers of similar density
+            const fe = l === 0 ? Math.min(1, p.ocEntrain / (0.5 * oH[1])) : 1, wd = m > 0 ? 1 : Math.exp(-Math.max(0, oRho(oT[l + 1], oS[l + 1]) - oRho(oT[l], oS[l])) / p.ocSinkDrho);
+            if (m > 0) { const a = fe * xi * (oT[l + 1] - oT[l]), b = fe * xi * (oS[l + 1] - oS[l]); oQ[l] += a; adv += a * cosc[j]; oQs[l] += b; advS += b * cosc[j]; }
+            else { const a = wd * xi * (oT[l] - oT[l + 1]), b = wd * xi * (oS[l] - oS[l + 1]); oQ[l + 1] += a; adv += a * cosc[j]; oQs[l + 1] += b; advS += b * cosc[j]; }
           }
           E[k] += oQ[0]; oS[0] += oQs[0] / oC[0]; for (let l = 1; l <= nk; l++) { oT[l] += oQ[l] / oC[l]; oS[l] += oQs[l] / oC[l]; }
           // mixing down the gradients of temperature and salt, and sinking: wherever water is denser than the water beneath
@@ -1124,6 +1149,27 @@
         if (!(h > 0) || l === 0) { oUd[k] = oVd[k] = 0; continue; }
         oUd[k] = 0.5 * (oFU[l][k] + oFU[l][ke]) / (h * dy); oVd[k] = 0.5 * (oFV[l][k] + (j < nlat - 1 ? oFV[l][k + nlon] : 0)) / (h * RE * cosc[j] * dlam);
       }
+      // Heat and salt are carried by the overturning part of these currents only: each layer's northward flow is spread
+      // evenly along its latitude row and the east-west flow is dropped (ocMocGyre is the share of the rest that is kept).
+      // On this grid and with upwind transport, the side-by-side up and down flows of the gyres otherwise act as strong
+      // vertical mixing and pump several W m-2 of heat into the cold deep layers.
+      if (p.ocMocGyre < 1) {
+        const e = p.ocMocGyre;
+        for (let l = 0; l < NO; l++) { const U = oFU[l]; for (let k = 0; k < n; k++) U[k] *= e; }
+        for (let j = 1; j < nlat; j++) {
+          const o = j * nlon, dxe = RE * cose[j] * dlam;
+          for (let l = 0; l < NO; l++) {
+            const V = oFV[l]; let F = 0, W = 0;
+            for (let i = 0; i < nlon; i++) { const k = o + i, h = Math.min(oThk(l, k), oThk(l, k - nlon)); if (h > 0) { F += V[k]; W += h; } }
+            for (let i = 0; i < nlon; i++) { const k = o + i, h = Math.min(oThk(l, k), oThk(l, k - nlon)); if (h > 0) V[k] = e * V[k] + (1 - e) * F * h / W; }
+          }
+          for (let i = 0; i < nlon; i++) { // no net flow through any face
+            const k = o + i; let sF = 0, hs = 0;
+            for (let l = 0; l < NO; l++) { const h = Math.min(oThk(l, k), oThk(l, k - nlon)); if (h > 0) { sF += oFV[l][k]; hs += h; } }
+            if (hs > 0) for (let l = 0; l < NO; l++) { const h = Math.min(oThk(l, k), oThk(l, k - nlon)); if (h > 0) oFV[l][k] -= sF * h / hs; }
+          }
+        }
+      }
       // largest share of a cell replaced in one day decides the number of sub-steps
       let mx = 0;
       const oIn = (k, j, ke, nk, fn) => { // calls fn(l, flux in, source layer, source cell) for every oIn of column k
@@ -1149,7 +1195,13 @@
         for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
           const k = j * nlon + i; if (geo[k] !== OCEAN) continue;
           const nk = nz[k], A = RE * RE * cosc[j] * dlam * dphi; oFin.fill(0); oFinS.fill(0);
-          oIn(k, j, j * nlon + (i + 1 === nlon ? 0 : i + 1), nk, (l, f, ls, ks) => { oFin[l] += f * (oTn[ls][ks] - oTn[l][k]); oFinS[l] += f * (oSn[ls][ks] - oSn[l][k]); });
+          oIn(k, j, j * nlon + (i + 1 === nlon ? 0 : i + 1), nk, (l, f, ls, ks) => {
+            const dT = f * (oTn[ls][ks] - oTn[l][k]), dS = f * (oSn[ls][ks] - oSn[l][k]);
+            if (ks === k && ls === l - 1) { // sinking across a density step leaves its heat and salt in the layer above (water does not cross density surfaces)
+              const w = Math.exp(-Math.max(0, oRho(oTn[l][k], oSn[l][k]) - oRho(oTn[ls][k], oSn[ls][k])) / p.ocSinkDrho);
+              oFin[l] += w * dT; oFinS[l] += w * dS; oFin[ls] += (1 - w) * dT; oFinS[ls] += (1 - w) * dS;
+            } else { oFin[l] += dT; oFinS[l] += dS; }
+          });
           const d0 = oFin[0] * dts / (A * ML); E[k] += Co * d0; dH += cosc[j] * Co * d0; Ss[k] += oFinS[0] * dts / (A * ML);
           for (let l = 1; l <= nk; l++) { const h = hL[l - 1][k], d = oFin[l] * dts / (A * h); To[l - 1][k] += d; So[l - 1][k] += oFinS[l] * dts / (A * h); dH += cosc[j] * cw * h * d; if (s === 0) cap += cosc[j] * cw * h; }
         }
@@ -1622,7 +1674,7 @@
         albLand: p.albLand, albIce: p.albIce, soilMax: p.soilMax, blRH: p.blRH, CT, CD, landK: p.landK, snowAlb: p.snowAlb, snowRamp: p.snowRamp, snowMax: p.snowMax, LFW: LF_W, Tf: p.Tf, Co, LF, iceRamp: p.iceRamp, kIce: p.kIce, radLow: p.radLow,
         ascentEff: p.ascentEff, dthMin: p.dthMin, MASS, PS, dt, PI0, PI1, PIM, LQ, tStrat: p.tStrat, dragTop: p.dragTop, dragFac: p.dragFac,
         co2v: Math.max(p.co2, 1e-6) * 280e-6, ch4v: Math.max(p.ch4ppm, 1e-4) * 1e-6, wRel: Math.min(1, p.radHours / 6), wSc: PS / NL / p.cldOmega, hk: G / (CP * PS / NL),
-        cldStab: p.cldStab, cldLts: p.cldLts, cldLev, cldRH: p.cldRH, cldLow: p.cldLow, cldBack: p.cldBack, cldMax: p.cldMax, cldConv: p.cldConv, cldCap: p.cldCap, cldWater: p.cldWater, h2oScale: p.h2oScale,
+        cldStab: p.cldStab, cldLts: p.cldLts, cldLev, cldRH: p.cldRH, convDry: p.convDry, stratRH: p.stratRH, rhCrit: p.rhCrit, iceSat: p.iceSat, cldLow: p.cldLow, cldBack: p.cldBack, cldMax: p.cldMax, cldConv: p.cldConv, cldCap: p.cldCap, cldWater: p.cldWater, h2oScale: p.h2oScale,
         tauDragOcean: p.tauDragOcean * 86400, tauDragLand: p.tauDragLand * 86400, sponge: !CLASSIC && NL >= 6 ? 1 / (1 + dt / (p.tauSponge * 86400)) : 1, CP, LV, RV
       };
     }
