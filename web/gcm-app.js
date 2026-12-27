@@ -125,6 +125,15 @@
   for (const [k, v] of Object.entries(LAYERS)) { const o = document.createElement('option'); o.value = k; o.textContent = v.name; laySel.appendChild(o); }
   let layer = 'Ts', vec = 'low', proj = 0;
   laySel.onchange = () => { layer = laySel.value; drawLegend(); };
+  // the layer as drawn: the field itself, or its difference from the held reference run
+  let ref = null;
+  function effLayer() {
+    const L = LAYERS[layer], a = snap ? L.get(snap) : null;
+    if (!ref || !$('cmpDiff').checked || !a || layer === 'biome' || layer === 'geo') return { L, a };
+    const b = LAYERS[layer].get(ref.snap); if (!b || b.length !== a.length) return { L, a };
+    if (snap._dk !== layer) { snap._dk = layer; snap._d = Float32Array.from(a, (x, k) => x - b[k]); }
+    const h = (L.max - L.min) / 4; return { L: Object.assign({}, L, { min: -h, max: h, cm: 'div' }), a: snap._d };
+  }
   function hex(h) { return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; }
   const LUT = {};
   for (const [k, st] of Object.entries(CM)) {
@@ -137,7 +146,7 @@
     LUT[k] = l;
   }
   function drawLegend() {
-    const c = $('legend'), g = c.getContext('2d'), L = LAYERS[layer], l = LUT[L.cm], w = c.width;
+    const c = $('legend'), g = c.getContext('2d'), L = effLayer().L, l = LUT[L.cm], w = c.width;
     g.clearRect(0, 0, w, c.height);
     if (layer === 'geo') return;
     if (layer === 'biome') { // named swatches instead of a scale
@@ -160,7 +169,7 @@
   for (let x = 0; x < TW; x++) { const f = (x + 0.5) / TW * NLON - 0.5, i = Math.floor(f); xi0[x] = (i + NLON) % NLON; xi1[x] = (i + 1) % NLON; xf[x] = f - i; }
   for (let y = 0; y < TH; y++) { const f = (1 - (y + 0.5) / TH) * NLAT - 0.5, j = Math.floor(f); yj0[y] = Math.max(0, j); yj1[y] = Math.min(NLAT - 1, j + 1); yf[y] = f - j; }
   function renderField() {
-    const L = LAYERS[layer], a = snap ? L.get(snap) : null, l = LUT[L.cm], d = img.data, sc = 255 / (L.max - L.min), cells = $('cells').checked;
+    const EL = effLayer(), L = EL.L, a = EL.a, l = LUT[L.cm], d = img.data, sc = 255 / (L.max - L.min), cells = $('cells').checked;
     const ice = snap && $('showIce').checked ? snap.ice : null, cl = snap && $('showCloud').checked ? snap.cloud : null, ts = snap ? snap.Ts : null;
     for (let y = 0; y < TH; y++) {
       const rn = Math.min(NLAT - 1, Math.floor((1 - (y + 0.5) / TH) * NLAT)) * NLON, r0 = cells ? rn : yj0[y] * NLON, r1 = cells ? rn : yj1[y] * NLON, fy = yf[y];
@@ -443,6 +452,7 @@
   // ---- worker --------------------------------------------------------------------------------
   let worker = null, lastT = 0, lastModelT = 0, rate = 0, hov = [], hovDirty = true;
   const HOVMAX = 220;
+  let pendingRestore = null;
   function start() {
     if (worker) worker.terminate();
     worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; rec = []; decades = []; decAcc = null; snap = null; lastT = 0; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true;
@@ -450,6 +460,7 @@
     worker.onmessage = (e) => {
       const m = e.data;
       if (m.type === 'status') $('status').textContent = m.text;
+      else if (m.type === 'dump') saveRun(m.dump);
       else if (m.type === 'ready') { $('status').textContent = m.note || ''; meanDays = m.meanDays; if (m.compute !== 'gpu') $('compute').value = '0'; }
       else if (m.type === 'unstable') { paused = true; $('play').textContent = 'Run'; $('status').textContent = 'The model became numerically unstable. Press Restart.'; }
       else if (m.type === 'snap') {
@@ -478,7 +489,8 @@
       }
     };
     worker.postMessage({ cmd: 'init', params: Object.assign(params(), QS.get('topo') === '0' ? { topoDyn: 0 } : {}), // ?topo=0: terrain only changes drag, rain and temperature
-      geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy, spinYears: 30, paused, gpu: USE_GPU });
+      geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy, spinYears: 30, paused, gpu: USE_GPU, restore: pendingRestore });
+    pendingRestore = null;
     worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[speed]));
   }
   // long-run record: one row of global numbers per averaging period, and the zonal means of each decade
@@ -542,8 +554,8 @@
     else { g.fillText(x0.toFixed(1) + ' yr', ml + 18, H - 5); g.fillText(x1.toFixed(1) + ' yr', W - mr - 18, H - 5); }
     if (lo < 0 && hi > 0) { g.strokeStyle = '#4a5d75'; g.beginPath(); g.moveTo(ml, Y(0)); g.lineTo(W - mr, Y(0)); g.stroke(); }
     for (const s of o.series) {
-      g.strokeStyle = s.c; g.lineWidth = 1.8; g.beginPath();
-      s.y.forEach((v, i) => { const xx = X(s.x[i]), yy = Y(v); if (i) g.lineTo(xx, yy); else g.moveTo(xx, yy); }); g.stroke();
+      g.strokeStyle = s.c; g.lineWidth = s.dash ? 1.2 : 1.8; g.setLineDash(s.dash ? [4, 3] : []); g.beginPath();
+      s.y.forEach((v, i) => { const xx = X(s.x[i]), yy = Y(v); if (i) g.lineTo(xx, yy); else g.moveTo(xx, yy); }); g.stroke(); g.setLineDash([]);
     }
     for (const m of o.marks || []) { const xx = X(m.x), yy = Y(m.y); g.fillStyle = m.c; g.strokeStyle = '#0b1118'; g.lineWidth = 1; g.beginPath(); g.moveTo(xx, yy - 5); g.lineTo(xx + 5, yy); g.lineTo(xx, yy + 5); g.lineTo(xx - 5, yy); g.closePath(); g.fill(); g.stroke(); }
   }
@@ -671,12 +683,12 @@
     drawSection();
     drawHov();
     const a = avg, e = emMarks();
-    const z = (k, c) => ({ x: a.lat, y: a[k], c }), ze = (k, c) => ({ x: a.latE, y: a[k], c });
-    chart('cT', { series: a ? [z('zTa', C1)] : [], marks: e.T, minSpan: 10 });
-    chart('cU', { series: a ? [z('zU0', C1), z('zU1', C2)] : [], zero: true, minSpan: 10 });
-    chart('cPsi', { series: a ? [ze('psi', C0)] : [], zero: true, minSpan: 20 });
-    chart('cP', { series: a ? [z('zP', C1), z('zE', C2)] : [], zero: true, minSpan: 2 });
-    chart('cH', { series: a ? [ze('HT', C0), ze('HA', C1), ze('HO', C2)] : [], marks: e.H, zero: true, minSpan: 2 });
+    const z = (k, c) => ({ x: a.lat, y: a[k], c }), ze = (k, c) => ({ x: a.latE, y: a[k], c }), R = ref && ref.avg, rz = (k) => R && R[k] ? [{ x: R[k].length === R.lat.length ? R.lat : R.latE, y: R[k], c: '#9fb3c8', dash: true }] : [];
+    chart('cT', { series: a ? [...rz('zTa'), z('zTa', C1)] : [], marks: e.T, minSpan: 10 });
+    chart('cU', { series: a ? [...rz('zU0'), z('zU0', C1), z('zU1', C2)] : [], zero: true, minSpan: 10 });
+    chart('cPsi', { series: a ? [...rz('psi'), ze('psi', C0)] : [], zero: true, minSpan: 20 });
+    chart('cP', { series: a ? [...rz('zP'), z('zP', C1), z('zE', C2)] : [], zero: true, minSpan: 2 });
+    chart('cH', { series: a ? [...rz('HT'), ze('HT', C0), ze('HA', C1), ze('HO', C2)] : [], marks: e.H, zero: true, minSpan: 2 });
     drawSeasons();
     const hx = hist.map(h => h.t);
     chart('cS', { series: [{ x: hx, y: hist.map(h => h.Ta), c: C1 }, { x: hx, y: hist.map(h => h.ice), c: C2 }], x0: hx[0] || 0, x1: hx[hx.length - 1] || 1, minSpan: 5 });
@@ -725,6 +737,7 @@
       st.push([`${o.t1.toFixed(1)} / ${o.t2.toFixed(1)}${d ? ' / ' + o.t3.toFixed(1) : ''} °C`, `Ocean: mixed layer / ${d ? `to ${Math.round(o.thermoZ)} m / below` : 'below'}`]);
       if (snap.snow) { const nl = Math.round(Math.sqrt(geo.length / 2)), no = 2 * nl; let a = 0, w = 0, m = 0; for (let j = 0; j < nl; j++) { const c = Math.cos((j + 0.5 - nl / 2) * Math.PI / nl); for (let i = 0; i < no; i++) { const k = j * no + i; if (geo[k] !== 1) continue; w += c; if (snap.snow[k] > 15) a += c; if (snap.snow[k] > m) m = snap.snow[k]; } } if (w > 0) st.push([`${(100 * a / w).toFixed(0)} % / ${(m / 3).toFixed(0)} cm`, 'Snow: share of land covered (deeper than 5 cm) / deepest']); }
       if (snap.iceVol != null) st.push([`${(snap.iceVol / 1e15).toFixed(1)} M km³`, 'Ice sheets: volume of land ice (Earth today: about 30)']);
+      if (ref) { const d = snap.global.Ta - ref.snap.global.Ta; st.push([`${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)} °C`, `Global air temperature against the held reference (${ref.label})`]); }
       if (snap.carbon) { const c = snap.carbon, f = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(Math.abs(x) < 10 ? 2 : 0);
         st.push([`${c.ppm.toFixed(c.ppm < 100 ? 1 : 0)} ppm`, 'Carbon cycle: CO₂ in the air']);
         st.push([`${c.atm.toFixed(0)} / ${c.land.toFixed(0)} / ${(c.surf + c.deep).toFixed(0)} Gt`, 'Carbon held: air / plants and soil / ocean']);
@@ -789,6 +802,76 @@
     stepParticles(); compose(); present();
     requestAnimationFrame(tick);
   }
-  loadPreset(presetKey); drawLegend(); drawCharts(); start(); tick();
+  // ---- settings links, saved runs, reference run, guided experiments ------------------------------
+  const ctrls = () => Array.from(document.querySelectorAll('#left input[id], #left select[id]')).filter(e => e.id !== 'preset' && e.type !== 'file' && e.id !== 'guide');
+  function getSettings() { const v = {}; for (const e of ctrls()) v[e.id] = e.type === 'checkbox' ? e.checked : e.value; return { preset: presetKey, seed: seedNo, layer, v }; }
+  let painted = false; cv.addEventListener('pointerup', () => { if (presetKey === 'custom' && brush >= 0) painted = true; });
+  function applySettings(s, maps) { // maps: geo, elev and bathy of a saved run (a link carries none, so painted maps are not in it)
+    if (presets[s.preset]) { sel.value = s.preset; loadPreset(s.preset); }
+    for (const e of ctrls()) { if (!(e.id in s.v)) continue; if (e.type === 'checkbox') e.checked = !!s.v[e.id]; else e.value = s.v[e.id]; }
+    for (const id of Object.keys(fmt)) if ($(id + 'O')) $(id + 'O').textContent = fmt[id]($(id).value);
+    if (s.v.init && s.v.init !== 'snowball') coldStart = null;
+    radNote(); starNote(); painted = false;
+    if (maps) { geo = maps.geo; elev = maps.elev; bathy = maps.bathy; painted = true; }
+    else if (s.preset === 'custom') { seedNo = s.seed || 1; makeTerrain(); }
+    if (maps || s.preset === 'custom') { presetKey = 'custom'; custom.hidden = false; sel.value = 'custom'; $('presetDesc').textContent = maps ? 'Map from a saved run.' : 'Generated terrain.'; buildCoast(); ring = []; avg = null; emNote(); }
+    if (s.layer && LAYERS[s.layer]) { layer = s.layer; laySel.value = s.layer; drawLegend(); }
+  }
+  const DEFAULTS = getSettings();
+  const b64 = (a) => { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); };
+  const unb64 = (t, T) => { const s = atob(t), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return new T(u.buffer); };
+  $('link').onclick = () => {
+    const s = getSettings(), d = s.v;
+    const url = location.origin + location.pathname + location.search + '#s=' + encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify({ preset: s.preset, seed: s.seed, layer: s.layer, v: d })))));
+    const done = (ok) => { $('shareNote').textContent = (ok ? 'Link copied. ' : 'Copy this link: ' + url + ' ') + (painted ? 'A hand-painted map is not in the link: use Save run for that.' : 'It reopens these settings and starts a fresh run.'); };
+    if (navigator.clipboard) navigator.clipboard.writeText(url).then(() => done(true), () => done(false)); else done(false);
+  };
+  $('save').onclick = () => { if (worker) { $('shareNote').textContent = 'Saving…'; worker.postMessage({ cmd: 'dump' }); } };
+  function saveRun(d) {
+    const A = {}; for (const [k, a] of Object.entries(d.A)) A[k] = Array.isArray(a) ? a.map(b64) : b64(a);
+    const f = { format: 'planet-climate-lab run 1', grid: [NLAT, NLON], levels: NLEV, settings: getSettings(), maps: { geo: b64(geo), elev: b64(elev), bathy: b64(bathy) }, dump: Object.assign({}, d, { A }), rec, hist };
+    download(`climate_${presetKey}_year${(d.time / 86400 / yearDays()).toFixed(0)}_run.json`, JSON.stringify(f), 'application/json');
+    $('shareNote').textContent = 'Run saved. Load it later with Load run, on the same grid and level count.';
+  }
+  $('load').onclick = () => $('loadFile').click();
+  $('loadFile').onchange = async () => {
+    const file = $('loadFile').files[0]; $('loadFile').value = ''; if (!file) return;
+    let f; try { f = JSON.parse(await file.text()); } catch (e) { f = null; }
+    if (!f || !/^planet-climate-lab run/.test(f.format || '')) { $('shareNote').textContent = 'That file is not a saved run.'; return; }
+    if (f.grid[0] !== NLAT || f.grid[1] !== NLON || f.levels !== NLEV) { $('shareNote').textContent = `That run was saved on a ${f.grid[0]}×${f.grid[1]} grid with ${f.levels} levels. Pick those under Grid and Levels in the top bar, then load it again.`; return; }
+    applySettings(f.settings, { geo: unb64(f.maps.geo, Uint8Array), elev: unb64(f.maps.elev, Float32Array), bathy: unb64(f.maps.bathy, Float32Array) });
+    const A = {}; for (const [k, a] of Object.entries(f.dump.A)) A[k] = Array.isArray(a) ? a.map(x => unb64(x, Float32Array)) : unb64(a, Float32Array);
+    pendingRestore = Object.assign({}, f.dump, { A }); start(); rec = f.rec || []; hist = f.hist || [];
+    $('shareNote').textContent = `Loaded ${file.name}: the run continues from where it was saved.`;
+  };
+  $('hold').onclick = () => {
+    if (!snap) return;
+    ref = { snap, avg, label: `${presets[presetKey] ? presets[presetKey].name : 'custom map'}, year ${snap.year.toFixed(1)}` };
+    $('cmpNote').textContent = `Reference: ${ref.label}${avg ? '' : ' (no zonal means yet, so the charts have no dashed line)'}. Change settings or the world; the charts show it dashed and a stats tile gives the temperature difference.`; $('cmpDiff').disabled = false; drawCharts();
+  };
+  $('unhold').onclick = () => { ref = null; $('cmpDiff').checked = false; $('cmpDiff').disabled = true; $('cmpNote').textContent = ''; drawLegend(); drawCharts(); dirty = true; };
+  $('cmpDiff').onchange = () => { drawLegend(); dirty = true; };
+  const GUIDES = {
+    co2x2: { name: 'Doubling CO₂', preset: 'modern', v: { co2: '1', runLen: '30' }, layer: 'Ts', text: 'Modern Earth with CO₂ at 2× (560 ppm). For a comparison, first run World: Modern Earth with this set to None for a few years and press "Hold as reference", then pick this again. Watch the global temperature tile climb and the sea-ice edge retreat; tick "Map shows difference from reference" to see the poles warm most.' },
+    drake: { name: 'Opening Drake Passage', preset: 'drake', v: { ocLayers: '10', runLen: '30' }, layer: 'Ts', text: 'A pole-to-pole ridge with a gap in the south. Hold it as reference, then pick World: Ridge (no gap) and compare: the gap lets a circumpolar current isolate the southern pole, which cools and grows ice. Flow: Ocean currents.' },
+    snowball: { name: 'Falling into a snowball', preset: 'aqua', v: { solar: '90', runLen: '30' }, layer: 'Ts', text: 'An ocean planet with the Sun dimmed to 90%. Ice spreads from the poles; once it passes about 30° latitude its own reflection takes over and it runs to the equator. Raise the Sun back to 100% afterwards: the ice stays. That is hysteresis.' },
+    locked: { name: 'A tidally locked planet', preset: 'eyeball', v: {}, layer: 'Ts', text: 'One side always faces the star. Watch the warm "eye" under the star, the winds converging on it at the surface and leaving it aloft, and the frozen night side. Layer: Clouds or Precipitation shows the permanent storm.' },
+    pulse: { name: 'A fossil-fuel pulse', preset: 'modern', v: { carbon: '100', carbEmit: '10', runLen: '10' }, layer: 'Ts', text: 'Carbon cycle on at 100×, with 10 Gt of carbon a year emitted (about today\'s rate), starting after the first model year. Each model year is a century of emissions. Watch the CO₂ tile, where the carbon goes (air / land / ocean), then set Emissions to 0 and see how slowly CO₂ falls.' },
+    iceage: { name: 'Growing an ice age', preset: 'modern', v: { co2: '-0.75', iceAccel: '1000', vegDyn: '10', runLen: '10' }, layer: 'icesheet', text: 'CO₂ at 0.6× (about 170 ppm, a glacial value) with ice sheets at 1,000×, so each model year is a millennium of ice. Watch whether ice spreads from the Arctic over the northern continents and how the tree cover retreats (layer: Tree cover).' },
+    pangaea: { name: 'One supercontinent', preset: 'pangaea', v: { carbon: '10000', runLen: '30' }, layer: 'precip', text: 'All land in one block. The interior is far from the sea: look for a dry heart and large seasonal temperature swings (Seasonal chart). With the carbon cycle at 10,000×, dry land weathers rock slowly, so CO₂ drifts to where weathering balances the volcanoes.' },
+    tilt: { name: 'A planet on its side', preset: 'aqua', v: { obl: '60', runLen: '10' }, layer: 'Ts', text: 'Tilt 60°. Over a year the poles now receive more sunlight than the equator. Watch the seasonal chart: the warmest belt jumps from pole to pole and the jets reverse.' }
+  };
+  for (const [k, v] of Object.entries(GUIDES)) { const o = document.createElement('option'); o.value = k; o.textContent = v.name; $('guide').appendChild(o); }
+  $('guide').onchange = () => {
+    const G = GUIDES[$('guide').value]; if (!G) { $('guideNote').textContent = ''; return; }
+    const key = presets[G.preset] ? G.preset : 'aqua'; loadPreset(key); const cur = getSettings().v, pv = {}; // what the world itself sets stays
+    for (const id of ['star', 'radius', 'gravity', 'rot', 'locked', 'year', 'ecc', 'psurf', 'solar', 'obl', 'co2', 'geo', 'peri', 'season', 'terrain', 'land', 'init', 'terrSpec']) pv[id] = cur[id];
+    applySettings({ preset: key, layer: LAYERS[G.layer] ? G.layer : 'Ts', v: Object.assign({}, DEFAULTS.v, pv, G.v) });
+    $('guideNote').textContent = G.text; paused = false; $('play').textContent = 'Pause'; start();
+  };
+  let linked = false;
+  { const m = /[#&]s=([^&]+)/.exec(location.hash); if (m) try { const s = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1]))))); s.v = s.v || {}; applySettings(s); linked = true; } catch (e) { $('status').textContent = 'The settings in this link could not be read.'; } }
+  if (!linked) loadPreset(presetKey);
+  drawLegend(); drawCharts(); start(); tick();
   window.__lab = { get snap() { return snap; }, get avg() { return avg; }, get hist() { return hist; }, get score() { return sc; }, get webgl() { return !!gl; } };
 })();

@@ -20,6 +20,7 @@ async function getDevice() {
 function apply(m) { // edits to the model state: held back while a GPU chunk is in flight, so its read-back cannot overwrite them
   if (m.cmd === 'perturb') gcm.perturb(m.lat, m.lon, m.amp, m.width);
   else if (m.cmd === 'geo') gcm.setGeo(m.geo, m.elev, m.bathy);
+  else if (m.cmd === 'dump') self.postMessage({ type: 'dump', dump: gcm.dump() });
 }
 async function loop(my) {
   if (my !== token || !gcm) return;
@@ -53,6 +54,7 @@ self.onmessage = async (e) => {
       st = ebm.state();
     }
     gcm = ClimateGCM.createGCM(m.params, m.geo, st, m.elev, m.bathy);
+    if (m.restore && !gcm.restore(m.restore)) self.postMessage({ type: 'status', text: 'The saved run does not fit this grid, level count or ocean layer count, so the run starts fresh.' });
     MEAN_DAYS = Math.max((m.params.yearDays || 365) / 12, 3); // a twelfth of the year, so the seasonal cycle has 12 bins
     daysDone = 0; lastMeanDay = 0; paused = !!m.paused; pending = [];
     let compute = 'cpu', note = '';
@@ -69,6 +71,6 @@ self.onmessage = async (e) => {
   else if (m.cmd === 'pause') paused = m.value;
   else if (m.cmd === 'speed') { stepsPerPost = m.steps; delay = m.delay; }
   else if (m.cmd === 'params') gcm.setParams(m.params);
-  else if (m.cmd === 'perturb' || m.cmd === 'geo') { if (busy) pending.push(m); else apply(m); }
+  else if (m.cmd === 'perturb' || m.cmd === 'geo' || m.cmd === 'dump') { if (busy) pending.push(m); else apply(m); }
   else if (m.cmd === 'means') self.postMessage({ type: 'means', means: gcm.means(), partial: true });
 };

@@ -1660,7 +1660,21 @@
       hydro(); accumulate();
       nstep += m; time += m * dt; acc.t += m * dt;
     }
-    return { params: p, geo, step, snapshot, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, Td, snow, iceH, bedOff, eIce, vTree, vGrass, cLand, car, uo, vo, ho, D, To, Ss, So, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
+    // ---- save and reload a run: every field the model carries forward, as 32-bit copies ----------------
+    const PROG = { u, v, th, eta, qL, E, Tl, Td, Ts, Wsoil, snow, iceH, bedOff, eIce, vTree, vGrass, vegV, vegN, cLand, albL, bT, bT2, bP, biome, uo, vo, ho, To, Ss, So, iceP };
+    function dump() {
+      const A = {}; for (const [k, a] of Object.entries(PROG)) A[k] = Array.isArray(a) ? a.map(x => Float32Array.from(x)) : Float32Array.from(a);
+      return { n, nl: NL, nlo: NLO, time, nstep, bioT, bioLast, vegOn, co2: p.co2, car: Object.assign({}, car), fix: { rate: fix.rate, leak: fix.leak }, A };
+    }
+    function restore(d) {
+      if (!d || d.n !== n || d.nl !== NL || d.nlo !== NLO) return false;
+      for (const [k, a] of Object.entries(PROG)) { const b = d.A[k]; if (!b) continue; if (Array.isArray(a)) a.forEach((x, l) => { if (b[l] && b[l].length === x.length) x.set(b[l]); }); else if (b.length === a.length) a.set(b); }
+      time = d.time; nstep = d.nstep; bioT = d.bioT; bioLast = d.bioLast; vegOn = d.vegOn; p.co2 = d.co2; Object.assign(car, d.car);
+      fix.rate = d.fix.rate; fix.leak = d.fix.leak; fix.deficit = 0; fix.e0 = NaN; fix.lastToa = NaN;
+      if (p.iceAccel > 0) elevFromIce();
+      stRev++; hydro(); return true;
+    }
+    return { params: p, geo, step, snapshot, dump, restore, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, Td, snow, iceH, bedOff, eIce, vTree, vGrass, cLand, car, uo, vo, ho, D, To, Ss, So, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
       gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC, Td, snow }, rad: { on: BAND, every: radEvery, nr: NR, ray: p.rayScale, mw: 287 / RD, pre: gpuRadPre, cpu: { step: radStep, H: radH, sw: radSw, l0: radL0, kl: radKl, wBar }, G, o3: radIn && radIn.o3, sfrac: radIn && radIn.sfrac, aer: radIn && radIn.aer }, fixed: { rAv, rAn, rMu, geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
       // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
       dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, EPS, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };

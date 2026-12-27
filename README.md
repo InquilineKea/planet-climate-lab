@@ -71,6 +71,14 @@ simplified, resolution is coarse, and runs are short.
   are exchanged with the ground, so the energy budget still closes. Limits: one snow layer with no
   ageing, insulation or drifting; snow deeper than 3,000 kg/m2 is discarded unless ice sheets are on;
   no snow on sea ice; rain or snow is decided by the surface air temperature alone.
+- **Save, share, compare** (left panel): "Copy settings link" gives an address that reopens every
+  control as it is (a fresh run; a hand-painted map is not in it). "Save run" downloads the settings,
+  the map and the model state as one JSON file and "Load run" continues it on the same grid and level
+  count (state is stored in 32 bits, and the radiation and running averages restart, so the
+  continuation is close but not bit-identical). "Hold as reference" keeps the current maps and zonal
+  means through restarts: the charts show them dashed, a stats tile gives the temperature difference,
+  and the map can show the difference for the chosen layer (one instant against one instant, so it
+  includes weather). "Guided experiment" sets up eight ready-made cases with a note on what to watch.
 - **Slow components** (all off by default, all computed on the CPU between GPU chunks):
   - *Ice sheets* (`iceAccel`): snow above 1,500 kg/m2 turns to ice; ice moves to lower neighbouring
     land at a rate set by the surface slope (`iceTau`), is lost where it reaches the sea, and feeds

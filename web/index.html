@@ -29,6 +29,9 @@
     <h2>World</h2>
     <select id="preset"></select>
     <p id="presetDesc" class="hint"></p>
+    <label title="Ready-made experiments: each one sets the world and the controls and tells you what to watch. Picking one restarts the run">Guided experiment
+      <select id="guide"><option value="">None</option></select></label>
+    <p id="guideNote" class="hint"></p>
     <div class="row"><span class="lbl">Paint</span>
       <div class="seg" id="brush"><button data-v="-1" class="on">Off</button><button data-v="1">Land</button><button data-v="0">Ocean</button><button data-v="2">Ridge</button><button data-v="4" title="Drop a +8 C warm anomaly where you click or drag: watch the waves it launches in the Hovmoller chart">Wave</button><button data-v="3">Mountain</button></div></div>
     <label>Brush size <output id="brushSizeO"></output><input type="range" id="brushSize" min="1" max="6" value="2"></label>
@@ -107,6 +110,12 @@
     <label>Initial state
       <select id="init"><option value="warm">Warm, ice free</option><option value="cold">Cold, large ice caps</option><option value="snowball">Snowball</option></select></label>
     <p class="hint">Forcing changes apply to the running model. The initial state applies on Restart.</p>
+    <h2>Save, share, compare</h2>
+    <div class="row"><button id="link" title="A web address that reopens the simulator with every setting as it is now (not the state of the run, and not a hand-painted map)">Copy settings link</button><button id="save" title="Downloads the settings, the map and the whole state of the run as one file">Save run</button><button id="load" title="Continues a run saved with Save run. The grid and level count must match">Load run</button><input type="file" id="loadFile" accept=".json,application/json" hidden></div>
+    <p class="hint" id="shareNote"></p>
+    <div class="row"><button id="hold" title="Keeps the current maps and zonal means. They stay while you change settings, switch world or restart, so the next run can be compared with this one">Hold as reference</button><button id="unhold">Clear</button></div>
+    <label class="chk"><input type="checkbox" id="cmpDiff" disabled> Map shows difference from reference</label>
+    <p class="hint" id="cmpNote"></p>
     <h2>Export</h2>
     <label title="The run pauses itself when it reaches this length. Use Max speed and the 5° grid for long runs.">Run length
       <select id="runLen"><option value="0" selected>Until paused</option><option value="1">1 year</option><option value="10">10 years</option><option value="30">30 years</option><option value="100">100 years</option><option value="500">500 years</option><option value="1000">1,000 years</option></select></label>
