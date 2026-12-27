@@ -486,12 +486,13 @@ var<private> PP_PS: f32;
   let dm = PS / f32(NR) / GRAV;
   for (var l = 0u; l < NL; l++) { RD[rW + l * N + k] += wRel * (G[gW + l * N + k] - RD[rW + l * N + k]); }
   var tot = 1.0; var Tprev = 0.0;
+  let cLow = clamp(cldLow + cldStab * (S[oT + u32(cldLev) * N + k] - ts - cldLts), 0.05, cldMax);
   for (var l = 0u; l < NL; l++) {
     let sg = C[cSig + l]; let T0 = S[oT + l * N + k] * C[cPI + l]; let qs = qsat(T0, sg * PS); let qv = S[oQ + l * N + k]; let rh = qv / qs;
     var c = 0.0;
     if (sg > 0.12) {
-      let x = clamp((rh - cldRH) / (1.0 - cldRH), 0.0, 1.0); let la = select(l - 1u, 0u, l == 0u);
-      let up = clamp(0.5 * (RD[rW + l * N + k] + RD[rW + la * N + k]) * wSc, 0.0, 1.0); let c0 = select(cldBack, cldLow, sg > 0.75);
+      let x = 1.0 - sqrt(1.0 - clamp((rh - cldRH) / (1.0 - cldRH), 0.0, 1.0)); let la = select(l - 1u, 0u, l == 0u);
+      let up = clamp(0.5 * (RD[rW + l * N + k] + RD[rW + la * N + k]) * wSc, 0.0, 1.0); let c0 = select(cldBack, cLow, sg > 0.75);
       c = x * (c0 + (cldMax - c0) * up); if (sg > 0.3 && sg < 0.92) { c = max(c, conv); }
     }
     var thin = 1.0;

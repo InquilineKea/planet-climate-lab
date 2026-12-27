@@ -123,7 +123,12 @@ simplified, resolution is coarse, and runs are short.
   an aerosol layer (sulfate, dust, soot, volcanic, organic haze) with its optical depth. The band
   coefficients are fitted to clear-sky RRTMG fluxes (`tools/rad/`, needs `climlab`); on independent
   columns the fit is within about 1 to 3 W/m2 clear-sky and 6 to 17 W/m2 in shortwave under
-  cloud. It is not RRTMG or a Fu-Liou scheme: clouds are diagnosed from humidity and ascent,
+  cloud. It is not RRTMG or a Fu-Liou scheme: clouds are diagnosed from humidity and ascent
+  (cloud cover rises as 1 - sqrt(1 - x) of the humidity above `cldRH`, after Sundqvist; low cloud follows
+  lower-tropospheric stability, theta near 700 hPa minus surface temperature, after Klein & Hartmann,
+  so cool subsiding oceans and polar inversions are cloudier than warm unstable ones; convective cloud
+  follows rain). This changes where cloud sits, not the global total: the shortwave cloud effect is still
+  about -65 to -78 W/m2 against roughly -47 for Earth,
   aerosols act on sunlight only, and gas amounts far outside the fitted range (CO2 35 ppm to
   1.8%) are extrapolated. `node tools/rad/check.js tools/rad/ref_check.json` compares against the reference columns,
   `node tools/rad/forcing.js` prints single-column forcings, `node tools/radrun.js aqua 90`

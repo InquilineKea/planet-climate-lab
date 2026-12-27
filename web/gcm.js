@@ -91,10 +91,13 @@
     aerType: 'none', aerTau: 0, // aerosol layer: kind (Rad.AEROSOLS) and optical depth at 550 nm
     // clouds for the banded scheme are diagnosed per layer: humid air (above cldRH) is cloudy where it is rising, plus a
     // background amount (more of it near the surface) and convective cloud where it rains
-    cldRH: 0.7,          // relative humidity at which layer cloud starts to form
+    cldRH: 0.5,          // relative humidity at which layer cloud starts to form
     cldMax: 0.85,        // largest layer cloud fraction, reached where the air rises faster than cldOmega
     cldOmega: 0.1,       // Pa s-1
-    cldLow: 0.5, cldBack: 0.05, // background cloud fraction of saturated air below sigma 0.75, and above
+    cldLow: 0.65, cldBack: 0.05, // background cloud fraction of saturated air below sigma 0.75, and above
+    // low cloud follows the stability of the lower troposphere (potential temperature near 700 hPa minus the surface
+    // temperature, after Klein & Hartmann 1993): cldLow holds at cldLts kelvin and changes by cldStab per kelvin
+    cldStab: 0.03, cldLts: 17,
     cldWater: 0.14,      // in-cloud condensate as a fraction of the layer's saturation vapour path
     cldCap: 90,          // g m-2, largest in-cloud condensate path per layer
     cldConv: 0.25,       // extra cloud fraction in the lower and middle troposphere at 10 mm/day of rain
@@ -620,6 +623,7 @@
     }
     const rAv = F(), rAn = F(), rMu = F();
     function gpuRadPre() { const c = { mu: 0, albVis: 0, albNir: 0 }; for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) { const k = j * nlon + i; radSfc(c, k, j); rAv[k] = c.albVis; rAn[k] = c.albNir; rMu[k] = c.mu; } }
+    let cldLev = 0; for (let l = 1; l < NL; l++) if (Math.abs(sig[l] - 0.7) < Math.abs(sig[cldLev] - 0.7)) cldLev = l; // level nearest 700 hPa
     function radStep() {
       const c = radIn, hk = G / (CP * PS / NL);
       const wRel = Math.min(1, p.radHours / 6), wSc = PS / NL / p.cldOmega;
@@ -629,11 +633,12 @@
         const conv = p.cldConv * Math.min(1, precip[k] * 86400 / 10);
         for (let l = 0; l < NL; l++) wBar[l][k] += wRel * (W[l][k] - wBar[l][k]);
         let tot = 1; radProfile(k, c);
+        const cLow = Math.min(p.cldMax, Math.max(0.05, p.cldLow + p.cldStab * (th[cldLev][k] - ts - p.cldLts)));
         for (let l = 0; l < NL; l++) {
           const qs = qsat(th[l][k] * PI[l], sig[l] * PS), rh = qL[l][k] / qs;
           let cf = 0;
           if (sig[l] > 0.12) {
-            const x = Math.min(1, Math.max(0, (rh - p.cldRH) / (1 - p.cldRH))), up = Math.min(1, Math.max(0, 0.5 * (wBar[l][k] + wBar[l ? l - 1 : 0][k]) * wSc)), c0 = sig[l] > 0.75 ? p.cldLow : p.cldBack;
+            const x = 1 - Math.sqrt(1 - Math.min(1, Math.max(0, (rh - p.cldRH) / (1 - p.cldRH)))), up = Math.min(1, Math.max(0, 0.5 * (wBar[l][k] + wBar[l ? l - 1 : 0][k]) * wSc)), c0 = sig[l] > 0.75 ? cLow : p.cldBack;
             cf = x * (c0 + (p.cldMax - c0) * up); if (sig[l] > 0.3 && sig[l] < 0.92) cf = Math.max(cf, conv); }
           let thin = 1; // layers overlap randomly, so thinner layers each hold less cover: total cover and water then do not depend on the layer count
           if (cf > 0 && NR !== 8) { const c8 = cf; cf = 1 - Math.pow(1 - c8, 8 / NR); thin = c8 / Math.max(cf, 1e-6); }
@@ -1480,7 +1485,7 @@
         albLand: p.albLand, albIce: p.albIce, soilMax: p.soilMax, blRH: p.blRH, Cl: p.Cl, Tf: p.Tf, Co, LF, iceRamp: p.iceRamp, kIce: p.kIce, radLow: p.radLow,
         ascentEff: p.ascentEff, dthMin: p.dthMin, MASS, PS, dt, PI0, PI1, PIM, LQ, tStrat: p.tStrat, dragTop: p.dragTop, dragFac: p.dragFac,
         co2v: Math.max(p.co2, 1e-6) * 280e-6, ch4v: Math.max(p.ch4ppm, 1e-4) * 1e-6, wRel: Math.min(1, p.radHours / 6), wSc: PS / NL / p.cldOmega, hk: G / (CP * PS / NL),
-        cldRH: p.cldRH, cldLow: p.cldLow, cldBack: p.cldBack, cldMax: p.cldMax, cldConv: p.cldConv, cldCap: p.cldCap, cldWater: p.cldWater, h2oScale: p.h2oScale,
+        cldStab: p.cldStab, cldLts: p.cldLts, cldLev, cldRH: p.cldRH, cldLow: p.cldLow, cldBack: p.cldBack, cldMax: p.cldMax, cldConv: p.cldConv, cldCap: p.cldCap, cldWater: p.cldWater, h2oScale: p.h2oScale,
         tauDragOcean: p.tauDragOcean * 86400, tauDragLand: p.tauDragLand * 86400, sponge: !CLASSIC && NL >= 6 ? 1 / (1 + dt / (p.tauSponge * 86400)) : 1, CP, LV, RV
       };
     }
