@@ -552,8 +552,32 @@
       } else aerSpec = null;
       radIn = { p: pl, dp: dpl, T: new Float64Array(NL), q: new Float64Array(NL), o3, Ts: 288, Tair: 288, mu: 0.5, S: 0, albVis: 0.06, albNir: 0.06,
         co2: 0, ch4: 0, g: G, ray: p.rayScale, mw: 287 / RD, cf: new Float64Array(NL), lwp: new Float64Array(NL), iwp: new Float64Array(NL), sfrac: Rad.starBands(RadCoef, p.starTeff),
-        aer: aerSpec ? { tau: aer, om: aerSpec.om, g: aerSpec.g, ang: aerSpec.ang } : null };
+        aer: aerSpec ? { tau: aer, om: aerSpec.om, g: aerSpec.g, ang: aerSpec.ang, lw: aerSpec.lw } : null };
     }
+    // What the chosen methane, ozone, water-vapour scaling and aerosol do to the energy budget, from the banded code on one
+    // reference column (global-mean profile, 35% low cloud) against the same column with the default composition.
+    // The simple scheme applies these as offsets: lw to the outgoing heat, alb to the planetary albedo, atm to the share
+    // of sunlight absorbed in the air. CO2 keeps its own logarithmic formula there. The banded scheme does the real thing.
+    const gasF = { lw: 0, alb: 0, atm: 0, sfc: 0, applied: false };
+    if (Rad && RadCoef) {
+      const N = 12, col = Rad.create(RadCoef, N), T = new Float64Array(N), qv = new Float64Array(N), pp = new Float64Array(N), cf = new Float64Array(N), lwp = new Float64Array(N);
+      const spec = Rad.AEROSOLS[p.aerType], hasA = spec && spec.om && p.aerTau > 0, tau = new Float64Array(N), o3a = new Float64Array(N), o3b = new Float64Array(N); let s = 0;
+      for (let l = 0; l < N; l++) {
+        const sg = (l + 0.5) / N; pp[l] = sg * PS; T[l] = Math.max(215, 288 * Math.pow(sg, 0.19)); qv[l] = Math.max(3e-6, 0.7 * qsat(T[l], pp[l]) * Math.pow(sg, 1.5));
+        o3a[l] = Rad.o3Layer(l * PS / N, (l + 1) * PS / N); o3b[l] = p.o3Scale * o3a[l];
+        if (hasA) { tau[l] = Math.max(0, Math.min((l + 1) / N, spec.bot) - Math.max(l / N, spec.top)); s += tau[l]; }
+      }
+      for (let l = 0; l < N; l++) tau[l] *= p.aerTau / (s || 1);
+      cf[Math.round(0.8 * N - 0.5)] = 0.35; lwp[Math.round(0.8 * N - 0.5)] = 80;
+      const S = 0.5 * p.S0, base = { p: pp, dp: new Float64Array(N).fill(PS / N), T, Ts: 288, Tair: 288, mu: 0.5, S, albVis: 0.08, albNir: 0.06, co2: Math.max(p.co2, 1e-6) * 280e-6, g: G, ray: p.rayScale, mw: 287 / RD,
+        cf, lwp, iwp: new Float64Array(N), sfrac: Rad.starBands(RadCoef, p.starTeff) };
+      const run = (o) => { const r = col.column(Object.assign({}, base, o)); return { olr: r.olr, up: r.swUpTop, sfc: r.swSfc }; };
+      const a = run({ q: qv, ch4: 0.8e-6, o3: o3a, aer: null }), b = run({ q: qv.map(x => x * p.h2oScale), ch4: Math.max(p.ch4ppm, 1e-4) * 1e-6, o3: o3b, aer: hasA ? { tau, om: spec.om, g: spec.g, ang: spec.ang, lw: spec.lw } : null });
+      gasF.lw = a.olr - b.olr; gasF.alb = (b.up - a.up) / S; gasF.atm = (1 - b.sfc / (S - b.up)) - (1 - a.sfc / (S - a.up)); gasF.sfc = 0.5 * (b.sfc - a.sfc); // sfc: W m-2 of sunlight at the surface, day-night mean
+      gasF.applied = !BAND;
+      if (!BAND) { for (let j = 0; j < nlat; j++) albO[j] += gasF.alb; p.swAtm = Math.min(0.9, Math.max(0.05, p.swAtm + gasF.atm)); }
+    }
+    const gasLw = BAND ? 0 : gasF.lw;
     const SIGMA = 5.670374e-8;
     function radSfc(c, k, j) { // sun angle and the surface's visible and near-infrared albedo for the banded scheme
       const S = sol2[k], ICEA = BIOMES[1];
@@ -602,7 +626,7 @@
     }
     function physics() {
       if (BAND && nstep % radEvery === 0) radStep();
-      const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)), olrCold = (p.A - 80 * p.B) * Math.max(0.2, Abase / p.A);
+      const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)) - gasLw, olrCold = (p.A - 80 * p.B) * Math.max(0.2, Abase / p.A);
       const U1 = u[NB], V1 = v[NB], U0 = u[0], V0 = v[0], wm = p.windMax, T0 = th[0], T1 = th[NB], D0 = D[0];
       const near = (1 - sig[NB]) / 0.25, qSR = 1 - (1 - p.qSurfRatio) * near, wF = 1 - (1 - p.windFrac) * near; // bottom level -> near-surface ratios
       const rb = (p.radLow - 0.5) * 8, ra = 1 - rb / 2, rst = Math.min(1, dt / (p.tauStrat * 86400));
@@ -1132,7 +1156,7 @@
         zed, zedM: f32(zedM), om,
         time, year: time / yearSec, bad, orb: Object.assign({}, orb), global: { Ta: gT / gW, ice: gI / gW, imbalance: gImb / gW },
         Ts: f32(Ts), Ta: f32(TaC), ul, vl, uu, vu, uc, vc, ice, z, psa, sol: f32(sol2), t500, precip: pr, q: Float32Array.from(q, x => x * 1000),
-        to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, ocUp: OCN ? f32(ocUp) : null, depth: f32(depth), ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(),
+        to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, ocUp: OCN ? f32(ocUp) : null, depth: f32(depth), ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(), gasF,
         cloud: f32(cloud), soil: Float32Array.from(Wsoil, x => x / p.soilMax)
       };
     }
@@ -1197,7 +1221,7 @@
     // orbit and the diagnostics stay here and run once per chunk on the state it hands back.
     let lastOcDay = -1;
     function physParams() { // every scalar the column physics and the drag use, in the same form as physics()
-      const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)), near = (1 - sig[NB]) / 0.25, rb = (p.radLow - 0.5) * 8, dmin = p.dthMin / (PIC1 - PIC0);
+      const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)) - gasLw, near = (1 - sig[NB]) / 0.25, rb = (p.radLow - 0.5) * 8, dmin = p.dthMin / (PIC1 - PIC0);
       let NS = 0; for (let l = 0; l < NL; l++) if (sig[l] >= 0.8) NS++;
       return {
         Abase, olrCold: (p.A - 80 * p.B) * Math.max(0.2, Abase / p.A), B: p.B, Blocal: p.Blocal, tN, tS, windMax: p.windMax,

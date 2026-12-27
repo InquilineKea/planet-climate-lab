@@ -339,8 +339,7 @@
   const banded = () => $('rad').value === 'banded' && NLEV >= 4;
   Object.assign(fmt, { ch4: (v) => { const x = Math.pow(2, +v); return x < 10 ? x.toFixed(2) : x.toFixed(0); }, o3: (v) => (+v).toFixed(2) + '×', h2o: (v) => Math.pow(2, +v).toFixed(2).replace(/\.?0+$/, '') + '×', aerTau: (v) => (+v).toFixed(2) });
   function radNote() {
-    $('radBox').style.display = $('rad').value === 'banded' ? '' : 'none';
-    $('radNote').textContent = NLEV < 4 ? 'Banded radiation needs 4 or more levels (Levels, top bar); this run uses the simple scheme.' : 'Runs on GPU and CPU; several times slower than the simple scheme. CO₂ 1× = 280 ppm.';
+    $('radNote').textContent = NLEV < 4 ? 'Banded radiation needs 4 or more levels (Levels, top bar); this run uses the simple scheme.' : $('rad').value === 'banded' ? 'Banded: every gas and the aerosol act in each band and each air layer. Several times slower than Simple. CO₂ 1× = 280 ppm.' : 'Simple: methane, ozone, water vapour and the aerosol shift the outgoing heat, the planetary albedo and the sunlight absorbed in the air by amounts worked out with the banded code on one reference column. CO₂ 1× = 280 ppm.';
   }
   const rotDays = () => Math.pow(2, +$('rot').value) * 0.99727, yearDays = () => Math.pow(2, +$('year').value);
   function params() {
@@ -647,6 +646,11 @@
     for (let j = 0; j < NLAT; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / NLAT) * DEG); for (let i = 0; i < NLON; i++) { const k = j * NLON + i; pw += snap.precip[k] * c; w += c; jet = Math.max(jet, Math.hypot(snap.uu[k], snap.vu[k])); } }
     const st = [[snap.global.Ta.toFixed(1) + ' °C', 'Global mean air temperature'], [(snap.global.ice * 100).toFixed(1) + ' %', 'Sea-ice cover'],
       [(snap.global.imbalance >= 0 ? '+' : '') + snap.global.imbalance.toFixed(1) + ' W/m²', 'Top-of-atmosphere imbalance'], [(pw / w).toFixed(2) + ' mm/d', 'Global precipitation'], [jet.toFixed(0) + ' m/s', 'Strongest jet-level wind']];
+    if (snap.gasF && (Math.abs(snap.gasF.lw) > 0.005 || Math.abs(snap.gasF.alb) > 5e-5 || Math.abs(snap.gasF.atm) > 5e-4)) {
+      const f = snap.gasF, sg = (x, d) => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(d);
+      st.push([`${sg(f.lw, 1)} / ${sg(-f.alb * 0.25 * params().S0, 1)} W/m²`, 'Gases and aerosol on a reference column: heat trapped / sunlight absorbed by the planet']);
+      st.push([`${sg(f.sfc, 1)} W/m²`, 'Same column: sunlight reaching the surface']);
+    }
     if (snap.ocean && snap.ocean.layers > 1) {
       const o = snap.ocean, d = o.t3 != null;
       st.push([`${o.t1.toFixed(1)} / ${o.t2.toFixed(1)}${d ? ' / ' + o.t3.toFixed(1) : ''} °C`, `Ocean: mixed layer / ${d ? `to ${Math.round(o.thermoZ)} m / below` : 'below'}`]);

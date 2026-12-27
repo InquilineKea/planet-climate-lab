@@ -406,7 +406,7 @@ const rW: u32 = ${NL * n}u; const rSw: u32 = ${2 * NL * n}u; const rL0: u32 = ${
 const NLW: u32 = ${NLW}u; const L1: u32 = ${L1}u; const NT: f32 = ${fl(Rad.NT)}; const TT0: f32 = ${fl(Rad.T0)};
 const SIG: f32 = 5.670374e-8; const DIFF: f32 = 1.66; const GRAV: f32 = ${fl(rd.G)}; const NGRAY: f32 = ${fl(RC.ngray)};
 const O3: ${arr(rd.o3)}; const AERT: ${arr(aer ? aer.tau : new Float64Array(NL))};
-const AERF: ${arr(Rad.SWLAM.map((w) => aer ? Math.pow(w / 0.55, -aer.ang) : 0))}; const AOM: f32 = ${fl(aer ? aer.om : 0)}; const AG: f32 = ${fl(aer ? aer.g : 0)};
+const AERF: ${arr(Rad.SWLAM.map((w) => aer ? Math.pow(w / 0.55, -aer.ang) : 0))}; const AOM: f32 = ${fl(aer ? aer.om : 0)}; const AG: f32 = ${fl(aer ? aer.g : 0)}; const AERL: f32 = ${fl(aer && aer.lw ? aer.lw : 0)};
 const LOM: ${arr(Rad.LIQ.om)}; const IOM: ${arr(Rad.ICE.om)};
 const LEXT: f32 = ${fl(Rad.LIQ.ext)}; const IEXT: f32 = ${fl(Rad.ICE.ext)}; const LG: f32 = ${fl(Rad.LIQ.g)}; const IG: f32 = ${fl(Rad.ICE.g)}; const LLW: f32 = ${fl(Rad.LIQ.lw)}; const ILW: f32 = ${fl(Rad.ICE.lw)};
 const CFPOW: f32 = ${fl(Rad.cfPow)};
@@ -501,7 +501,7 @@ var<private> PP_PS: f32;
     prs[l] = p / 1.0e5; pg[l] = pow(prs[l], NGRAY);
     U[l] = q * dm; U[${NL}u + l] = co2v * ${fl(Rad.MW[1] * rd.mw)} * dm; U[${2 * NL}u + l] = ch4v * ${fl(Rad.MW[2] * rd.mw)} * dm; U[${3 * NL}u + l] = O3[l] * ${fl(Rad.MW[3] * rd.mw)} * dm; U[${4 * NL}u + l] = dm * ${fl(Rad.MW[4])};
     cont[l] = U[l] * (q * p / 622.0) * exp(1800.0 * (1.0 / T - 1.0 / 296.0));
-    tcl[l] = select(0.0, -log(1.0 - c + c * exp(-(LLW * lwp[l] + ILW * iwp[l]))), c > 0.0);
+    tcl[l] = select(0.0, -log(1.0 - c + c * exp(-(LLW * lwp[l] + ILW * iwp[l]))), c > 0.0) + DIFF * AERL * AERT[l];
     planck(T, l); planck(select(0.5 * (T + Tprev), T, l == 0u), NL + l); Tprev = T;
     lwUp[l] = 0.0; lwDn[l] = 0.0; swUp[l] = 0.0; swDn[l] = 0.0;
   }

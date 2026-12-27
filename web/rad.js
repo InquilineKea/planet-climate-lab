@@ -20,13 +20,14 @@
   const LIQ = { ext: 0.168, om: [0.999999, 0.999999, 0.999995, 0.9968, 0.904, 0.5], g: 0.866, lw: 0.095 };
   const ICE = { ext: 0.077, om: [0.999999, 0.999999, 0.999995, 0.9968, 0.808, 0.5], g: 0.760, lw: 0.062 };
   const SWLAM = [0.29, 0.41, 0.6, 0.9, 1.6, 3.0];
-  const AEROSOLS = { // optical properties at 550 nm: single-scattering albedo, asymmetry, Angstrom exponent, and where the layer sits (sigma range)
+  const AEROSOLS = { // optical properties at 550 nm: single-scattering albedo, asymmetry, Angstrom exponent, where the layer sits (sigma range),
+    // and lw: absorption optical depth for heat radiation as a share of the 550 nm optical depth (grey across the longwave bands)
     none: { name: 'None' },
-    sulfate: { name: 'Sulfate haze (low, bright)', om: 0.99, g: 0.68, ang: 1.6, top: 0.75, bot: 1 },
-    dust: { name: 'Mineral dust', om: 0.92, g: 0.74, ang: 0.3, top: 0.6, bot: 1 },
-    soot: { name: 'Soot / smoke (absorbing)', om: 0.70, g: 0.60, ang: 1.3, top: 0.7, bot: 1 },
-    volcanic: { name: 'Volcanic stratospheric sulfate', om: 0.999, g: 0.72, ang: 1.0, top: 0, bot: 0.2 },
-    tholin: { name: 'Organic haze (Titan-like, high)', om: 0.85, g: 0.65, ang: 2.0, top: 0, bot: 0.35 }
+    sulfate: { name: 'Sulfate haze (low, bright)', om: 0.99, g: 0.68, ang: 1.6, lw: 0.05, top: 0.75, bot: 1 },
+    dust: { name: 'Mineral dust', om: 0.92, g: 0.74, ang: 0.3, lw: 0.35, top: 0.6, bot: 1 },
+    soot: { name: 'Soot / smoke (absorbing)', om: 0.70, g: 0.60, ang: 1.3, lw: 0.05, top: 0.7, bot: 1 },
+    volcanic: { name: 'Volcanic stratospheric sulfate', om: 0.999, g: 0.72, ang: 1.0, lw: 0.12, top: 0, bot: 0.2 },
+    tholin: { name: 'Organic haze (Titan-like, high)', om: 0.85, g: 0.65, ang: 2.0, lw: 0.1, top: 0, bot: 0.35 }
   };
   // Planck band fractions, tabulated every kelvin from 60 K to 460 K
   const T0 = 60, NT = 401;
@@ -52,6 +53,7 @@
         U[0][l] = q[l] * dm; U[1][l] = c.co2 * MW[1] * mw * dm; U[2][l] = c.ch4 * MW[2] * mw * dm; U[3][l] = c.o3[l] * MW[3] * mw * dm; U[4][l] = dm * MW[4];
         cont[l] = U[0][l] * (q[l] * p[l] / 622) * Math.exp(1800 * (1 / T[l] - 1 / 296));
         const cf = c.cf ? c.cf[l] : 0; tcl[l] = cf > 0 ? -Math.log(1 - cf + cf * Math.exp(-(LIQ.lw * c.lwp[l] + ICE.lw * c.iwp[l]))) : 0;
+        if (c.aer && c.aer.lw) tcl[l] += DIFF * c.aer.lw * c.aer.tau[l];
         Ti[l] = l ? 0.5 * (T[l] + T[l - 1]) : T[0]; planck(T[l], pfl, l * NLW);
       }
       Ti[NL] = c.Tair; // air at the foot of the lowest layer

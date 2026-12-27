@@ -50,6 +50,13 @@ simplified, resolution is coarse, and runs are short.
   water world, flat), each a set of five values: type, relief multiplier, roughness multiplier,
   land cover and mean ocean depth. All five are also sliders. The values are in `SPECS` in
   `web/terrain.js`.
+- **Composition and aerosols in both radiation schemes**: methane, ozone, the water vapour seen by
+  the radiation and the aerosol layer act in Banded directly (aerosols now also absorb heat
+  radiation, grey across the longwave bands) and in Simple through offsets to the outgoing heat,
+  the planetary albedo and the share of sunlight absorbed in the air. The offsets come from the
+  banded code run on one reference column (global-mean profile, 35% low cloud) with and without the
+  chosen composition, so in Simple they are the same everywhere and do not depend on the local
+  cloud or humidity. A stats tile shows them. CO2 keeps its logarithmic formula in Simple.
 - **Background gas**: air, N2, CO2, H2 or H2/He. It sets the heat capacity and gas constant used
   throughout (Exner function, lapse rate, terrain blocking, saturation humidity, wave speeds and the
   time step) and the Rayleigh scattering in the banded radiation. The background gas's own
