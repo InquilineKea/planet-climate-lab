@@ -2,8 +2,10 @@ importScripts('model.js', 'rad-coef.js', 'rad.js', 'gcm.js', 'gpu-dyn.js');
 let gcm = null, token = 0, paused = false, stepsPerPost = 30, delay = 0, lastMeanDay = 0, daysDone = 0;
 let MEAN_DAYS = 30;
 let gpu = null, gpuDevice = null, busy = false, pending = []; // gpu: WebGPU driver for this run, or null to step on the CPU
+let cellK = -1; // grid cell selected in the page: its column and its latitude row ride along with every snapshot
 function post() {
   const s = gcm.snapshot();
+  if (cellK >= 0) { const c = gcm.column(cellK); if (c) { s.column = c; s.slice = gcm.slice(c.j); } }
   self.postMessage({ type: 'snap', snap: s });
   if (s.bad) { paused = true; self.postMessage({ type: 'unstable' }); }
 }
@@ -69,6 +71,7 @@ self.onmessage = async (e) => {
     post(); loop(my);
   } else if (!gcm) { return; }
   else if (m.cmd === 'pause') paused = m.value;
+  else if (m.cmd === 'cell') { cellK = m.k; if (!busy) post(); }
   else if (m.cmd === 'speed') { stepsPerPost = m.steps; delay = m.delay; }
   else if (m.cmd === 'params') gcm.setParams(m.params);
   else if (m.cmd === 'perturb' || m.cmd === 'geo' || m.cmd === 'dump') { if (busy) pending.push(m); else apply(m); }

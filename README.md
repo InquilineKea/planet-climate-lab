@@ -76,7 +76,15 @@ simplified, resolution is coarse, and runs are short.
   layer, with the wind streaks and coasts on top: drag moves, Shift-drag or right-drag turns and
   tilts, scroll zooms. A click on any view selects a cell: it is outlined, and a panel lists its
   position, area, height or depth, winds, and the value of every layer that has data there. Block
-  heights show land elevation only; the sea is flat and the air's levels are not drawn.
+  heights show land elevation only and the sea is flat.
+- **Column under a cell**: the cell panel lists every air level (pressure, height, temperature,
+  humidity, wind) and every ocean layer (depth range, temperature, salt) or the ground (two soil
+  layers, snow, ice sheet), with temperature and humidity curves. In Blocks, "Layers" draws them as
+  stacked blocks coloured by temperature: "Selected cell" lifts the cell's column out of the map,
+  "Slice along its row" cuts the map along the cell's latitude and shows every cell of that row
+  with its air levels above and its ocean layers below, down to the sea floor. Air levels are drawn
+  equally thick (they hold equal mass, not equal height) and ocean layers by the square root of
+  their thickness, so the stack is a diagram, not to scale.
 - **Save, share, compare** (left panel): "Copy settings link" gives an address that reopens every
   control as it is (a fresh run; a hand-painted map is not in it). "Save run" downloads the settings,
   the map and the model state as one JSON file and "Load run" continues it on the same grid and level

@@ -138,6 +138,7 @@
       <label class="chk" title="Show each model grid cell as a flat block, as the model sees it"><input type="checkbox" id="cells" checked> Grid cells</label>
       <label class="chk"><input type="checkbox" id="gridl"> Grid lines</label>
       <div class="seg right" id="proj"><button data-v="0" class="on">Globe</button><button data-v="1">Map</button><button data-v="2" title="Every grid cell as a block, raised by the height of its terrain and coloured by the chosen layer">Blocks</button></div>
+      <label title="In the Blocks view, with a cell selected. Selected cell: its ocean layers (or ground) and air levels lifted out as a stack of blocks. Slice along its row: the map is cut along the cell's latitude and every cell of that row shows its air levels above and its ocean layers below, down to the sea floor. Colour is temperature, -70 to 40 °C">Layers <select id="stack"><option value="cell">Selected cell</option><option value="row">Slice along its row</option><option value="off">Off</option></select></label>
     </div>
     <div id="view"><canvas id="gl" width="900" height="600"></canvas><div id="probe" class="mono"></div><canvas id="axis" width="150" height="110" title="The planet seen from the side: star to the left, spin axis leaning toward or away from the star as the season dictates, the dot turns once per rotation"></canvas></div>
     <canvas id="legend" width="900" height="30"></canvas>

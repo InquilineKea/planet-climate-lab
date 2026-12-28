@@ -246,6 +246,7 @@
   // ---- WebGL view --------------------------------------------------------------------------
   const cv = $('gl'); let lon0 = -30 * DEG, lat0 = 20 * DEG, zoom = 1;
   const gl = cv.getContext('webgl', { preserveDrawingBuffer: true, antialias: true });
+  let progC, uniC = {}, stkBuf, stkN = 0, locCa, locCb, cutJ = -1, cutBuilt = -1;
   let prog, uni = {}, progB, uniB = {}, blkBuf, blkN = 0, blkDirty = true, locA, locB, quadBuf, quadLoc, mapY = 0;
   const cam = { x: 0, z: 0, yaw: 0.3, pitch: 0.8, zoom: 1.3 }; // blocks view: looked-at point, turn, tilt, zoom
   if (gl) {
@@ -292,17 +293,58 @@
     gl.linkProgram(progB); blkBuf = gl.createBuffer();
     for (const k of ['cam', 'view']) uniB[k] = gl.getUniformLocation(progB, k);
     locA = gl.getAttribLocation(progB, 'a'); locB = gl.getAttribLocation(progB, 'b');
+    // the layer stack: boxes with their own colours (air levels and ocean layers of the selected cell or row)
+    progC = gl.createProgram();
+    gl.attachShader(progC, sh(gl.VERTEX_SHADER, `attribute vec3 a; attribute vec3 b; varying vec3 col; uniform vec4 cam; uniform vec3 view;
+      void main(){ vec3 q = a - vec3(cam.x, 0., cam.y); float cy=cos(cam.z), sy=sin(cam.z), cp=cos(cam.w), sp=sin(cam.w);
+        float x = q.x*cy - q.z*sy, z = q.x*sy + q.z*cy; float s = view.x*0.9;
+        gl_Position = vec4(x*s/view.y, (q.y*cp - z*sp)*s, -(q.y*sp + z*cp)*0.3, 1.); col = b; }`));
+    gl.attachShader(progC, sh(gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 col; void main(){ gl_FragColor = vec4(col, 1.); }'));
+    gl.linkProgram(progC); stkBuf = gl.createBuffer();
+    for (const k of ['cam', 'view']) uniC[k] = gl.getUniformLocation(progC, k);
+    locCa = gl.getAttribLocation(progC, 'a'); locCb = gl.getAttribLocation(progC, 'b');
+  }
+  // ---- layer stack ---------------------------------------------------------------------------
+  // Air levels hold equal mass, so they are drawn equally thick; ocean layers are drawn by the square root of their
+  // thickness so the mixed layer stays visible beside kilometres of deep water. Colour is temperature (-70 to 40 °C).
+  const AIRH = 0.42, OCH = (m) => 0.0035 * Math.sqrt(m), oCol = (t) => { const l = LUT.thermal, i = Math.max(0, Math.min(255, Math.round((t + 2) / 32 * 255))) * 3; return [l[i] / 255, l[i + 1] / 255, l[i + 2] / 255]; }, tCol = (t) => { const l = LUT.thermal, i = Math.max(0, Math.min(255, Math.round((t + 70) / 110 * 255))) * 3; return [l[i] / 255, l[i + 1] / 255, l[i + 2] / 255]; };
+  function buildStack() {
+    stkN = 0; const mode = $('stack').value, c = snap && snap.column, sl = snap && snap.slice; cutJ = -1;
+    if (mode === 'off' || selK < 0 || !c || c.k !== selK) return;
+    const v = [], dx = 2 / NLON, dz = 1 / NLAT, j = Math.floor(selK / NLON);
+    const box = (x0, x1, z0, z1, y0, y1, col) => { // z0: southern edge
+      const f = (p, s) => { for (const q of [0, 1, 2, 0, 2, 3]) v.push(p[q * 3], p[q * 3 + 1], p[q * 3 + 2], col[0] * s, col[1] * s, col[2] * s); };
+      f([x0, y1, z0, x1, y1, z0, x1, y1, z1, x0, y1, z1], 1); f([x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0], 0.8); f([x1, y0, z1, x0, y0, z1, x0, y1, z1, x1, y1, z1], 0.55);
+      f([x0, y0, z1, x0, y0, z0, x0, y1, z0, x0, y1, z1], 0.64); f([x1, y0, z0, x1, y0, z1, x1, y1, z1, x1, y1, z0], 0.7); f([x0, y0, z1, x1, y0, z1, x1, y0, z0, x0, y0, z0], 0.45);
+    };
+    const g = 0.0012; // gap between boxes, so the layers read as separate blocks
+    if (mode === 'cell') { // the column lifted out of the map: ocean layers (or the ground) at the bottom, air levels above
+      const i = selK % NLON, x0 = -1 + i * dx, z0 = 0.5 - j * dz, oc = c.ocean || [], hs = oc.map(o => OCH(o.bot - o.top)), base = blkH(selK) + 0.08; let y = base;
+      for (let l = oc.length - 1; l >= 0; l--) { box(x0, x0 + dx, z0, z0 - dz, y + g, y + hs[l] - g, oCol(oc[l].T)); y += hs[l]; }
+      if (c.soil) { box(x0, x0 + dx, z0, z0 - dz, y + g, y + 0.02 - g, tCol(c.soil.deep)); y += 0.02; box(x0, x0 + dx, z0, z0 - dz, y + g, y + 0.008 - g, tCol(c.soil.top)); y += 0.008; }
+      y += 0.012; const n = c.levels.length;
+      for (let l = n - 1; l >= 0; l--) { box(x0, x0 + dx, z0, z0 - dz, y + g, y + AIRH / n - g, tCol(c.levels[l].T)); y += AIRH / n; }
+    } else if (sl && sl.j === j) { // a cut along the selected row: everything south of it is removed and the row shows its layers down to the sea floor
+      cutJ = j; const z0 = 0.5 - j * dz, z1 = z0 - dz;
+      for (let i = 0; i < NLON; i++) {
+        const k = j * NLON + i, x0 = -1 + i * dx; let y = 0;
+        for (let l = 0; l < sl.no; l++) { const h = sl.oH[l * NLON + i]; if (!(h > 0)) break; const hh = OCH(h); box(x0 + g, x0 + dx - g, z0, z1, y - hh + g, y - g, oCol(sl.oT[l * NLON + i])); y -= hh; }
+        y = blkH(k) + 0.004;
+        for (let l = sl.nl - 1; l >= 0; l--) { box(x0 + g, x0 + dx - g, z0, z1, y + g, y + AIRH / sl.nl - g, tCol(sl.T[l * NLON + i])); y += AIRH / sl.nl; }
+      }
+    }
+    stkN = v.length / 6; gl.bindBuffer(gl.ARRAY_BUFFER, stkBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
   }
   const BASE = -0.03, blkH = (k) => geo[k] === 1 ? 0.012 + Math.min(9000, elev[k]) / 9000 * 0.22 : 0;
   function buildBlocks() {
-    blkDirty = false; const v = [], dx = 2 / NLON, dz = 1 / NLAT;
+    blkDirty = false; cutBuilt = cutJ; const v = [], dx = 2 / NLON, dz = 1 / NLAT;
     const quad = (p, u0, v0, u1, v1, s) => { const uu = [u0, u1, u1, u0], vv = [v0, v0, v1, v1]; for (const c of [0, 1, 2, 0, 2, 3]) v.push(p[c * 3], p[c * 3 + 1], p[c * 3 + 2], uu[c], vv[c], s); };
-    for (let j = 0; j < NLAT; j++) for (let i = 0; i < NLON; i++) {
+    for (let j = Math.max(0, cutJ); j < NLAT; j++) for (let i = 0; i < NLON; i++) {
       const k = j * NLON + i, h = blkH(k), x0 = -1 + i * dx, x1 = x0 + dx, z0 = 0.5 - j * dz, z1 = z0 - dz; // z0: southern edge (nearer the viewer)
       const u0 = i / NLON, u1 = (i + 1) / NLON, v0 = 1 - j / NLAT, v1 = 1 - (j + 1) / NLAT, uc = (u0 + u1) / 2, vc = (v0 + v1) / 2;
       quad([x0, h, z0, x1, h, z0, x1, h, z1, x0, h, z1], u0, v0, u1, v1, 1);
       const side = (nk, p, s) => { const hn = nk < 0 ? BASE : blkH(nk); if (hn < h) { p[1] = p[4] = h; p[7] = p[10] = hn; quad(p, uc, vc, uc, vc, s); } };
-      side(j > 0 ? k - NLON : -1, [x0, 0, z0, x1, 0, z0, x1, 0, z0, x0, 0, z0], 0.78);
+      side(j > Math.max(0, cutJ) ? k - NLON : -1, [x0, 0, z0, x1, 0, z0, x1, 0, z0, x0, 0, z0], 0.78);
       side(j < NLAT - 1 ? k + NLON : -1, [x1, 0, z1, x0, 0, z1, x0, 0, z1, x1, 0, z1], 0.55);
       side(i > 0 ? k - 1 : -1, [x0, 0, z1, x0, 0, z0, x0, 0, z0, x0, 0, z1], 0.64);
       side(i < NLON - 1 ? k + 1 : -1, [x1, 0, z0, x1, 0, z1, x1, 0, z1, x1, 0, z0], 0.7);
@@ -316,12 +358,20 @@
     const near = $('cells').checked ? gl.NEAREST : gl.LINEAR; gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, proj === 2 ? near : gl.LINEAR);
     gl.viewport(0, 0, cv.width, cv.height);
     if (proj === 2) {
-      if (blkDirty) buildBlocks();
+      if (gl && frame % 10 === 0 || stkDirty) { stkDirty = false; buildStack(); }
+      if (blkDirty || cutBuilt !== cutJ) buildBlocks();
       gl.useProgram(progB); gl.enable(gl.DEPTH_TEST); gl.clearColor(0.012, 0.024, 0.04, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.bindBuffer(gl.ARRAY_BUFFER, blkBuf); gl.enableVertexAttribArray(locA); gl.enableVertexAttribArray(locB);
       gl.vertexAttribPointer(locA, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(locB, 3, gl.FLOAT, false, 24, 12);
       gl.uniform4f(uniB.cam, cam.x, cam.z, cam.yaw, cam.pitch); gl.uniform3f(uniB.view, cam.zoom, cv.width / cv.height, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, blkN); gl.disable(gl.DEPTH_TEST); return;
+      gl.drawArrays(gl.TRIANGLES, 0, blkN);
+      if (stkN) {
+        gl.useProgram(progC); gl.bindBuffer(gl.ARRAY_BUFFER, stkBuf); gl.enableVertexAttribArray(locCa); gl.enableVertexAttribArray(locCb);
+        gl.vertexAttribPointer(locCa, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(locCb, 3, gl.FLOAT, false, 24, 12);
+        gl.uniform4f(uniC.cam, cam.x, cam.z, cam.yaw, cam.pitch); gl.uniform3f(uniC.view, cam.zoom, cv.width / cv.height, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, stkN);
+      }
+      gl.disable(gl.DEPTH_TEST); return;
     }
     gl.useProgram(prog); gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.enableVertexAttribArray(quadLoc); gl.vertexAttribPointer(quadLoc, 2, gl.FLOAT, false, 0, 0);
     gl.uniform2f(uni.rot, lon0, lat0); gl.uniform1f(uni.zoom, zoom); gl.uniform1f(uni.aspect, cv.width / cv.height); gl.uniform1i(uni.mode, proj); gl.uniform1f(uni.mapy, mapY);
@@ -337,6 +387,7 @@
         const yy = ys * cp + d * sp, zr = -ys * sp + d * cp, wx = xs * cy + zr * sy + cam.x, wz = -xs * sy + zr * cy + cam.z;
         if (wx < -1 || wx >= 1 || wz > 0.5 || wz <= -0.5 || yy < BASE) continue;
         const i = Math.floor((wx + 1) / 2 * NLON), j = Math.min(NLAT - 1, Math.floor((0.5 - wz) * NLAT));
+        if (j < cutJ) continue;
         if (yy <= blkH(j * NLON + i)) return [-90 + (j + 0.5) * 180 / NLAT, -180 + (i + 0.5) * 360 / NLON];
       }
       return null;
@@ -399,11 +450,13 @@
     }
     $('probe').textContent = t;
   });
-  let selK = -1; // the selected grid cell
+  let selK = -1, stkDirty = true; // the selected grid cell
+  const sendCell = () => { stkDirty = true; if (worker) worker.postMessage({ cmd: 'cell', k: selK }); };
+  $('stack').onchange = () => { stkDirty = true; };
   cv.addEventListener('pointerup', (e) => { // a click without a drag selects the cell under the pointer
     if (!drag || brush >= 0 || Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 4) return;
     const ll = pick(e); if (ll) { const [j, i] = cellOf(ll); selK = selK === j * NLON + i ? -1 : j * NLON + i; } else selK = -1;
-    drawCell();
+    sendCell(); drawCell();
   });
   const endDrag = () => { drag = null; if (geoDirty) { geoDirty = false; worker.postMessage({ cmd: 'geo', geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy }); ring = []; } };
   cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
@@ -560,7 +613,7 @@
     };
     worker.postMessage({ cmd: 'init', params: Object.assign(params(), QS.get('topo') === '0' ? { topoDyn: 0 } : {}), // ?topo=0: terrain only changes drag, rain and temperature
       geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy, spinYears: 30, paused, gpu: USE_GPU, restore: pendingRestore });
-    pendingRestore = null;
+    pendingRestore = null; if (selK >= 0) worker.postMessage({ cmd: 'cell', k: selK });
     worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[speed]));
   }
   // long-run record: one row of global numbers per averaging period, and the zonal means of each decade
@@ -892,7 +945,35 @@
         h += item(key === 'biome' ? BIOME[Math.round(x)][0] : `${Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 10 ? x.toFixed(1) : x.toFixed(2)} ${L.unit}`, name);
       }
     }
-    el.innerHTML = h + '</div>'; $('cellClear').onclick = () => { selK = -1; drawCell(); };
+    el.innerHTML = h + '</div><div id="prof" class="profbox"></div><p class="hint">Column under the cell, top of the air first. Air levels hold equal mass. In Blocks, "Layers" draws these as stacked blocks (colour: air -70 to 40 °C, ocean -2 to 30 °C).</p>'; $('cellClear').onclick = () => { selK = -1; sendCell(); drawCell(); };
+    drawProfile();
+  }
+  function drawProfile() { // the column under the selected cell: a table of every air level and ocean layer, and two curves
+    const box = $('prof'); if (!box) return; const col = snap && snap.column;
+    if (!col || col.k !== selK) { box.innerHTML = '<p class="hint">Waiting for the model to send this column…</p>'; return; }
+    const L = col.levels, n = L.length, sw = (c) => `<i class="sw" style="background:rgb(${c.map(x => Math.round(x * 255)).join(',')})"></i>`;
+    const dir = (u, v) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((Math.atan2(-u, -v) / DEG + 360) % 360) / 45) % 8];
+    let h = '<canvas id="profC" width="250" height="' + (40 + 19 * n) + '"></canvas><table class="prof"><tr><th></th><th>Pressure</th><th>Height</th><th>Temp.</th><th>Rel. hum.</th><th>Vapour</th><th>Wind</th></tr>';
+    for (const v of L) h += `<tr><td>${sw(tCol(v.T))}</td><td>${v.p.toFixed(0)} hPa</td><td>${v.z.toFixed(1)} km</td><td>${v.T.toFixed(1)} °C</td><td>${isFinite(v.rh) ? v.rh.toFixed(0) + ' %' : '–'}</td><td>${isFinite(v.rh) ? (v.q < 1 ? v.q.toFixed(3) : v.q.toFixed(1)) + ' g/kg' : '–'}</td><td>${Math.hypot(v.u, v.v).toFixed(1)} m/s ${dir(v.u, v.v)}</td></tr>`;
+    h += `<tr class="sfc"><td>${sw(tCol(col.Ts))}</td><td colspan="6">Surface ${col.Ts.toFixed(1)} °C, air just above it ${col.Ta.toFixed(1)} °C` + (col.ice > 0 ? `, sea ice ${col.ice.toFixed(2)} m thick` : '') + '</td></tr>';
+    const m = (z) => z < 1000 ? z.toFixed(0) + ' m' : (z / 1000).toFixed(2) + ' km';
+    if (col.ocean) col.ocean.forEach((o, q) => { h += `<tr><td>${sw(oCol(o.T))}</td><td colspan="2">${q ? 'Ocean' : 'Mixed layer'} ${m(o.top)} to ${m(o.bot)}</td><td>${o.T.toFixed(2)} °C</td><td colspan="3">${o.S.toFixed(2)} g/kg salt</td></tr>`; });
+    else if (col.soil) { const s = col.soil;
+      h += `<tr><td>${sw(tCol(s.top))}</td><td colspan="2">Top soil</td><td>${s.top.toFixed(1)} °C</td><td colspan="3">${(100 * s.water).toFixed(0)} % of the water it can hold, snow ${(s.snow / 3).toFixed(0)} cm</td></tr>` +
+        `<tr><td>${sw(tCol(s.deep))}</td><td colspan="2">Deep soil</td><td>${s.deep.toFixed(1)} °C</td><td colspan="3">${s.ice > 0 ? 'ice sheet ' + s.ice.toFixed(0) + ' m thick' : ''}</td></tr>`; }
+    box.innerHTML = h + '</table>';
+    const c = $('profC'), g = c.getContext('2d'), top = 34, yL = (l) => top + 19 * l + 6;
+    g.font = '11px system-ui, sans-serif'; g.textBaseline = 'middle';
+    const panel = (x0, w, title, vals, colr, zero) => {
+      const ok = vals.filter(isFinite); if (!ok.length) return; let lo = zero ? 0 : Math.min(...ok), hi = zero ? 100 : Math.max(...ok); if (hi - lo < 1e-6) hi = lo + 1;
+      const X = (v) => x0 + 8 + (w - 16) * (v - lo) / (hi - lo);
+      g.fillStyle = colr; g.textAlign = 'left'; g.fillText(title, x0 + 2, 9); g.fillStyle = '#9fb3c8'; g.fillText(`${lo.toFixed(0)}`, x0 + 2, 23); g.textAlign = 'right'; g.fillText(`${hi.toFixed(0)}`, x0 + w - 2, 23);
+      g.strokeStyle = '#243447'; g.lineWidth = 1; g.strokeRect(x0 + 0.5, top - 3.5, w - 1, 19 * n);
+      g.strokeStyle = colr; g.lineWidth = 1.8; g.beginPath(); let st = false;
+      vals.forEach((v, l) => { if (!isFinite(v)) return; if (st) g.lineTo(X(v), yL(l)); else { g.moveTo(X(v), yL(l)); st = true; } }); g.stroke();
+      g.fillStyle = colr; vals.forEach((v, l) => { if (isFinite(v)) { g.beginPath(); g.arc(X(v), yL(l), 2.6, 0, 7); g.fill(); } });
+    };
+    panel(0, 122, 'Temperature °C', L.map(v => v.T), '#f59e42'); panel(128, 122, 'Rel. humidity %', L.map(v => v.rh), '#4fc3f7', true);
   }
   // ---- settings links, saved runs, reference run, guided experiments ------------------------------
   const ctrls = () => Array.from(document.querySelectorAll('#left input[id], #left select[id]')).filter(e => e.id !== 'preset' && e.type !== 'file' && e.id !== 'guide');

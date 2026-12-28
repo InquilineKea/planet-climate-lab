@@ -1715,6 +1715,36 @@
       hydro(); accumulate();
       nstep += m; time += m * dt; acc.t += m * dt;
     }
+    // ---- one column, and one latitude row of columns, for the grid-cell explorer ---------------------
+    function colAir(k, l) { // temperature (K), humidity (kg/kg) and saturation humidity of level l (0 is the top)
+      const T = th[l][k] * PI[l], qv = CLASSIC ? (l === NB ? q[k] : 0) : qL[l][k]; return [T, qv, qsat(T, sig[l] * PS)];
+    }
+    function column(k) {
+      if (!(k >= 0 && k < n)) return null;
+      const j = Math.floor(k / nlon), i = k % nlon, ip = j * nlon + (i + 1) % nlon, lev = []; let z = 0, pLow = PS, Tlow = NaN;
+      for (let l = NL - 1; l >= 0; l--) {
+        const [T, qv, qs] = colAir(k, l), pm = sig[l] * PS;
+        z += RD * (isFinite(Tlow) ? 0.5 * (T + Tlow) : T) / G * Math.log(pLow / pm); pLow = pm; Tlow = T;
+        lev.unshift({ p: pm / 100, z: z / 1000, T: T - 273.15, q: qv * 1000, rh: CLASSIC && l !== NB ? NaN : 100 * qv / qs, u: 0.5 * (u[l][k] + u[l][ip]), v: 0.5 * (v[l][k] + v[l][k + nlon]) });
+      }
+      const o = { k, j, levels: lev, Ts: Ts[k], Ta: TaC[k], land: geo[k] === LAND };
+      if (geo[k] === LAND) o.soil = { top: Tl[k], deep: Td[k], snow: snow[k], water: Wsoil[k] / p.soilMax, ice: iceH[k] };
+      else {
+        o.ice = E[k] < 0 ? -E[k] / LF : 0; o.ocean = [{ top: 0, bot: ML, T: p.Tf + Math.max(E[k], 0) / Co, S: Ss[k] }];
+        for (let l = 0, zt = ML; l < nz[k]; l++) { o.ocean.push({ top: zt, bot: zt + hL[l][k], T: To[l][k], S: So[l][k] }); zt += hL[l][k]; }
+      }
+      return o;
+    }
+    function slice(j) { // air temperature of every level and ocean temperature and thickness of every layer along latitude row j
+      if (!(j >= 0 && j < nlat)) return null;
+      const T = new Float32Array(NL * nlon), oT = new Float32Array(NO * nlon).fill(NaN), oH = new Float32Array(NO * nlon);
+      for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i; for (let l = 0; l < NL; l++) T[l * nlon + i] = th[l][k] * PI[l] - 273.15;
+        if (geo[k] === LAND) continue;
+        oT[i] = p.Tf + Math.max(E[k], 0) / Co; oH[i] = ML; for (let l = 0; l < nz[k]; l++) { oT[(l + 1) * nlon + i] = To[l][k]; oH[(l + 1) * nlon + i] = hL[l][k]; }
+      }
+      return { j, nl: NL, no: NO, T, oT, oH };
+    }
     // ---- save and reload a run: every field the model carries forward, as 32-bit copies ----------------
     const PROG = { u, v, th, eta, qL, E, Tl, Td, Ts, Wsoil, snow, iceH, bedOff, eIce, vTree, vGrass, vegV, vegN, cLand, albL, bT, bT2, bP, biome, uo, vo, ho, To, Ss, So, iceP };
     function dump() {
@@ -1729,7 +1759,7 @@
       if (p.iceAccel > 0) elevFromIce();
       stRev++; hydro(); return true;
     }
-    return { params: p, geo, step, snapshot, dump, restore, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, Td, snow, iceH, bedOff, eIce, vTree, vGrass, cLand, car, uo, vo, ho, D, To, Ss, So, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
+    return { params: p, geo, step, snapshot, column, slice, dump, restore, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, Td, snow, iceH, bedOff, eIce, vTree, vGrass, cLand, car, uo, vo, ho, D, To, Ss, So, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
       gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC, Td, snow }, rad: { on: BAND, every: radEvery, nr: NR, ray: p.rayScale, mw: 287 / RD, pre: gpuRadPre, cpu: { step: radStep, H: radH, sw: radSw, l0: radL0, kl: radKl, wBar }, G, o3: radIn && radIn.o3, sfrac: radIn && radIn.sfrac, aer: radIn && radIn.aer }, fixed: { rAv, rAn, rMu, geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
       // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
       dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, EPS, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };
