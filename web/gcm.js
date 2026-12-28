@@ -432,10 +432,10 @@
         const rx = 1 / (RE * cosc[j] * dlam), ry = 1 / (RE * dphi), rd = 1 / (RE * cosc[j]);
         for (let i = 0; i < nlon; i++) {
           const im = i === 0 ? nlon - 1 : i - 1, ip = i + 1 === nlon ? 0 : i + 1, k = o + i;
-          const vb = 0.25 * ((V[o + im] + V[k]) * ce + (V[on + im] + V[on + i]) * cn) * icj;
+          const vb = 0.25 * ((V[o + im] * HV[o + im] + V[k] * HV[k]) * ce + (V[on + im] * HV[on + im] + V[on + i] * HV[on + i]) * cn) * icj; // the flow through the open faces is what turns
           du[k] = 0.5 * (Z[k] + Z[on + i]) * vb - (P[k] - P[o + im] + K[k] - K[o + im]) * rx;
           if (j > 0) {
-            const ub = 0.25 * (U[k] + U[o + ip] + U[os + i] + U[os + ip]);
+            const ub = 0.25 * (U[k] * HU[k] + U[o + ip] * HU[o + ip] + U[os + i] * HU[os + i] + U[os + ip] * HU[os + ip]);
             dv[k] = -0.5 * (Z[k] + Z[o + ip]) * ub - (P[k] - P[os + i] + K[k] - K[os + i]) * ry;
           }
           const ue = U[o + ip] * HU[o + ip], uw = U[k] * HU[k], vs = V[k] * ce * HV[k], vn = V[on + i] * cn * HV[on + i]; // mass fluxes through the open part of each face
@@ -646,7 +646,7 @@
         cf, lwp, iwp: new Float64Array(N), sfrac: Rad.starBands(RadCoef, p.starTeff) };
       const run = (o) => { const r = col.column(Object.assign({}, base, o)); return { olr: r.olr, up: r.swUpTop, sfc: r.swSfc }; };
       const a = run({ q: qv, ch4: 0.8e-6, o3: o3a, aer: null }), b = run({ q: qv.map(x => x * p.h2oScale), ch4: Math.max(p.ch4ppm, 1e-4) * 1e-6, o3: o3b, aer: hasA ? { tau, om: spec.om, g: spec.g, ang: spec.ang, lw: spec.lw } : null });
-      gasF.lw = a.olr - b.olr; gasF.alb = (b.up - a.up) / S; gasF.atm = (1 - b.sfc / (S - b.up)) - (1 - a.sfc / (S - a.up)); gasF.sfc = 0.5 * (b.sfc - a.sfc); // sfc: W m-2 of sunlight at the surface, day-night mean
+      gasF.lw = a.olr - b.olr; gasF.alb = S > 0 ? (b.up - a.up) / S : 0; gasF.atm = S > 0 ? (1 - b.sfc / (S - b.up)) - (1 - a.sfc / (S - a.up)) : 0; // a starless planet has no sunlight to change gasF.sfc = 0.5 * (b.sfc - a.sfc); // sfc: W m-2 of sunlight at the surface, day-night mean
       gasF.applied = !BAND;
       if (!BAND) { for (let j = 0; j < nlat; j++) albO[j] += gasF.alb; p.swAtm = Math.min(0.9, Math.max(0.05, p.swAtm + gasF.atm)); }
     }
@@ -904,7 +904,7 @@
           for (let i = 0; i < nlon; i++) {
             const k = o + i;
             if (shape > 0) {
-              const kd = geo[k] === LAND ? 1 / (1 + dt * shape * (1 + elev[k] / 1500) / (p.tauDragLand * 86400)) : kOl, ke = Ul[k] * Ul[k] + (j > 0 ? Vl[k] * Vl[k] : 0);
+              const kd = geo[k] === LAND ? 1 / (1 + dt * shape * (1 + elev[k] / 1500) / (p.tauDragLand * 86400)) : kOl, ke = hU[l][k] * Ul[k] * Ul[k] + (j > 0 ? hV[l][k] * Vl[k] * Vl[k] : 0);
               Tl_[k] += 0.5 * ke * (1 - kd * kd) * ipi; // frictional heating
               Ul[k] *= kd;
               if (j > 0) Vl[k] *= kd;
@@ -1495,8 +1495,9 @@
         for (let i = 0; i < nlon; i++) {
           const k = j * nlon + i, ip = j * nlon + (i + 1 === nlon ? 0 : i + 1);
           for (let l = 0; l < NL; l++) {
-            const uc = 0.5 * (u[l][k] + u[l][ip]), vc = 0.5 * (v[l][k] + v[l][k + nlon]);
-            r += MASS * (CP * th[l][k] * PI[l] + LV * (CLASSIC ? (l === NB ? q[k] : 0) : qL[l][k]) + 0.5 * (uc * uc + vc * vc));
+            // kinetic energy of the air that actually moves: each face wind counts with the open share of its face (terrain blocks the rest)
+            const ke = 0.25 * (hU[l][k] * u[l][k] * u[l][k] + hU[l][ip] * u[l][ip] * u[l][ip] + hV[l][k] * v[l][k] * v[l][k] + hV[l][k + nlon] * v[l][k + nlon] * v[l][k + nlon]);
+            r += MASS * (CP * th[l][k] * PI[l] + LV * (CLASSIC ? (l === NB ? q[k] : 0) : qL[l][k]) + ke);
           }
           if (geo[k] === LAND) r += CT * Tl[k] + CD * Td[k] - LF_W * snow[k] + eIce[k]; else { r += E[k]; for (let m = 0; m < nz[k]; m++) r += cw * hL[m][k] * To[m][k]; }
         }

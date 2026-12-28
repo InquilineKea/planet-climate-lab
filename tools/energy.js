@@ -4,9 +4,15 @@
 const EBM = require('../web/model.js'), GCM = require('../web/gcm.js'), PRE = require('../web/presets.js');
 const name = process.argv[2] || 'aqua', days = +(process.argv[3] || 60);
 const params = { nlev: 8 }; for (const a of process.argv.slice(4)) { const [k, v] = a.split('='); params[k] = v === 'true' ? true : isNaN(+v) ? v : +v; }
-const nlat = 36, nlon = 72, ME = name === 'modern' ? require('./earth.js')(nlat, nlon) : null, geo = ME ? ME.geo : PRE.IDEALIZED[name].make(nlat, nlon);
-const e = EBM.createModel({}, geo); for (let y = 0; y < 40; y++) e.stepYear();
-const g = GCM.createGCM(params, geo, e.state(), ME ? ME.elev : undefined), S = g.state, p = g.params, NL = g.nlev;
+const nlat = 36, nlon = 72, TR = require('../web/terrain.js'), W = TR.WORLDS[name];
+let ME = name === 'modern' ? require('./earth.js')(nlat, nlon) : null;
+if (W) { // an exoplanet preset: its terrain and planet settings
+  const pl = Object.assign({}, TR.EARTH, W.planet); ME = TR.flood(TR.generate(process.env.TERRAIN || W.terrain || 'flat', W.seed || 1, nlat, nlon), W.land || 0, nlat, nlon);
+  Object.assign(params, { co2: Math.pow(2, pl.co2), S0: 1366 * pl.flux / 100, obliquity: pl.obliquity, radius: 6.371e6 * pl.radius, gravity: 9.81 * pl.gravity, rotDays: pl.rotDays, locked: pl.locked, yearDays: pl.yearDays, ecc: pl.ecc, psurf: 1e5 * pl.psurf, geoFlux: pl.geoFlux }, Object.assign({}, params));
+}
+const geo = ME ? ME.geo : PRE.IDEALIZED[name].make(nlat, nlon);
+const e = EBM.createModel(W ? params : {}, geo); for (let y = 0; y < 40; y++) e.stepYear();
+const g = GCM.createGCM(params, geo, e.state(), ME && !process.env.NOELEV ? ME.elev : undefined), S = g.state, p = g.params, NL = g.nlev;
 const CP = p.cpAir, KAP = p.rAir / CP, LV = 2.5e6, MASS = p.psurf / (p.gravity * NL), CW = 4.1e6;
 function tot() {
   let a = 0, q = 0, ke = 0, o = 0, l = 0, w = 0; const cw = CW / Math.max(1, p.ocAccel);

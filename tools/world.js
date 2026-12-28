@@ -12,7 +12,8 @@ const t0 = Date.now(); let out = '';
 for (let d = 0; d < days; d += 20) {
   g.step(20 * g.stepsPerDay); const s = g.snapshot();
   let um = 0, tmin = 1e9, tmax = -1e9, pm = 0; for (let k = 0; k < s.uu.length; k++) { um = Math.max(um, Math.hypot(s.uu[k], s.vu[k])); tmin = Math.min(tmin, s.Ts[k]); tmax = Math.max(tmax, s.Ts[k]); pm = Math.max(pm, s.precip[k]); }
-  out = `${name} ${process.argv.slice(4).join(" ")} day ${d + 20} dt ${g.dt} diurnal ${g.diurnal} Tg ${s.global.Ta.toFixed(1)} Ts ${tmin.toFixed(0)}..${tmax.toFixed(0)} ice ${(s.global.ice * 100).toFixed(0)}% imb ${s.global.imbalance.toFixed(1)} jet ${um.toFixed(0)} Pmax ${pm.toFixed(0)} bad ${s.bad}`;
+  out = `${name} ${process.argv.slice(4).join(" ")} day ${d + 20} dt ${g.dt} diurnal ${g.diurnal} Tg ${s.global.Ta.toFixed(1)} Ts ${tmin.toFixed(0)}..${tmax.toFixed(0)} ice ${(s.global.ice * 100).toFixed(0)}% imb ${s.global.imbalance.toFixed(1)} jet ${um.toFixed(0)} Pmax ${pm.toFixed(0)} fix ${s.fix ? s.fix.rate.toFixed(1) : "-"} bad ${s.bad}`;
+  if (process.env.VERBOSE) console.log(out);
   if (s.bad) break;
 }
 console.log(out, `(${((Date.now() - t0) / days).toFixed(0)} ms/day)`);

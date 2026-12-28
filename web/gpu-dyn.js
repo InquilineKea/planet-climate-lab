@@ -105,14 +105,14 @@ fn lapC(b: u32, j: u32, k: u32, ip: u32, im: u32) -> f32 {
   let ce = C[cE + j]; let cn = C[cE + j + 1u]; let cc = C[cC + j]; let icj = 1.0 / cc;
   let rx = 1.0 / (RE * cc * DLAM); let ry = 1.0 / (RE * DPHI); let rd = 1.0 / (RE * cc);
   let uw = S[bu + k]; let ue = S[bu + ip]; let vk = S[bv + k]; let vnn = S[bv + kn];
-  let vb = 0.25 * ((S[bv + im] + vk) * ce + (S[bv + im + NLON] + vnn) * cn) * icj;
+  let bhu = hU + l * N; let bhv = hV + l * NV; let hc = H[hC + x];
+  let vb = 0.25 * ((S[bv + im] * H[bhv + im] + vk * H[bhv + k]) * ce + (S[bv + im + NLON] * H[bhv + im + NLON] + vnn * H[bhv + kn]) * cn) * icj; // the flow through the open faces is what turns
   var du = 0.5 * (G[bz + k] + G[bz + kn]) * vb - (G[bp + k] - G[bp + im] + G[bk + k] - G[bk + im]) * rx;
   var dv = 0.0;
   if (j > 0u) {
-    let ub = 0.25 * (uw + ue + S[bu + ks] + S[bu + ip - NLON]);
+    let ub = 0.25 * (uw * H[bhu + k] + ue * H[bhu + ip] + S[bu + ks] * H[bhu + ks] + S[bu + ip - NLON] * H[bhu + ip - NLON]);
     dv = -0.5 * (G[bz + k] + G[bz + ip]) * ub - (G[bp + k] - G[bp + ks] + G[bk + k] - G[bk + ks]) * ry;
   }
-  let bhu = hU + l * N; let bhv = hV + l * NV; let hc = H[hC + x];
   let ueh = ue * H[bhu + ip]; let uwh = uw * H[bhu + k]; // mass fluxes through the open part of each face
   let vs = vk * ce * H[bhv + k]; let vn = vnn * cn * H[bhv + kn]; let t = S[bt + k];
   let fx = ueh * 0.5 * (t + S[bt + ip]) - uwh * 0.5 * (t + S[bt + im]);
@@ -386,6 +386,7 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
 @group(0) @binding(1) var<storage, read> C: array<f32>;
 @group(0) @binding(2) var<storage, read> ST: array<f32>;
 @group(0) @binding(3) var<storage, read> PP: array<f32>;
+@group(0) @binding(4) var<storage, read> H: array<f32>;
 @compute @workgroup_size(${WS}) fn drag(@builtin(global_invocation_id) g: vec3<u32>) {
   let x = gidx(g); if (x >= NL * N) { return; }
   ${PRE}
@@ -396,7 +397,7 @@ const sGeo: u32 = 0u; const sElev: u32 = ${n}u;
   if (shape > 0.0) {
     var kd = 1.0 / (1.0 + dt * shape / tauDragOcean);
     if (ST[sGeo + k] == 1.0) { kd = 1.0 / (1.0 + dt * shape * (1.0 + ST[sElev + k] / 1500.0) / tauDragLand); }
-    let ke = uu * uu + select(0.0, vv * vv, j > 0u);
+    let ke = H[hU + x] * uu * uu + select(0.0, H[hV + l * NV + k] * vv * vv, j > 0u); // only the air moving through the open part of each face is slowed and heats
     S[oT + x] += 0.5 * ke * (1.0 - kd * kd) / (CP * C[cPI + l]);
     uu *= kd; if (j > 0u) { vv *= kd; }
   } else if (l == 0u && sponge < 1.0) { uu *= sponge; vv *= sponge; }
@@ -581,7 +582,7 @@ ${swCode}
     const gFiltT = bT.map((t) => bg(pFilt, [bR, t, bC, bK, rAll])), gFiltS = bg(pFilt, [bS, bR, bC, bK, rState]), gFiltTh = bg(pFilt, [bS, bR, bC, bK, rTh]);
     const bRD = BAND ? buf(RDN * n) : null, bPT = BAND ? buf(bandPT.length) : null; if (BAND) device.queue.writeBuffer(bPT, 0, bandPT);
     const gRad = BAND ? bg(pRad, [bS, bG, bC, bSF, bST, bPP, bRD, bPT]) : null; let radWait = 1e9; // steps since the last radiation call
-    const gPhys = PHYS_ON ? bg(pPhys, BAND ? [bS, bG, bC, bSF, bST, bPP, bRD] : [bS, bG, bC, bSF, bST, bPP]) : null, gDrag = PHYS_ON ? bg(pDrag, [bS, bC, bST, bPP]) : null;
+    const gPhys = PHYS_ON ? bg(pPhys, BAND ? [bS, bG, bC, bSF, bST, bPP, bRD] : [bS, bG, bC, bSF, bST, bPP]) : null, gDrag = PHYS_ON ? bg(pDrag, [bS, bC, bST, bPP, bH]) : null;
     const gUpd = []; // [ring position][coefficient set]
     for (let r = 0; r < 3; r++) gUpd.push(coefs.map((cb) => bg(pUpd, [bS, bT[r], bT[(r + 2) % 3], bT[(r + 1) % 3], cb])));
     let nstep = 0;

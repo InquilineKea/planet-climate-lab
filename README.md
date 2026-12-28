@@ -155,6 +155,16 @@ simplified, resolution is coarse, and runs are short.
   against 2.7 observed (was 1.6 to 1.7). Not fixed: the Southern Ocean is 4 to 10 C too warm with
   little sea ice (it absorbs 15 to 20 W/m2 too much sunlight, a cloud bias full models share), the
   southern surface westerlies are still near zero, and both jets peak near 25 degrees.
+- **Energy over terrain**: terrain narrows the faces between cells (thin walls), but the wind at a
+  narrowed face was still turned by the Coriolis force, slowed by drag and counted as kinetic energy
+  as if the whole face were open. Slowing it then released heat that had never been taken from the
+  air: about 20 to 26 W/m2 on the Desert planet and 3 to 5 on Modern Earth, which the energy fixer
+  had to cancel with uniform cooling. The Coriolis term, the frictional heating and the energy sum
+  now use the open share of each face (CPU and GPU). The leak on the Desert planet is 2.8 W/m2 at 8
+  levels and 5.5 at 2, close to flat worlds; the fixer on GPU went from -19.7 to -1.0 W/m2 there
+  and from about -5 to -2 on Modern Earth. `tools/leak.js` and `tools/energy.js` now take exoplanet names.
+- **Starless planet**: it failed at the first step (a division by its zero sunlight in the gas and
+  aerosol offsets); fixed.
 - **Deep currents (overturning)**: with more than one ocean layer, the density of every layer (from
   its temperature) sets the pressure at depth, and currents follow from a balance of pressure
   gradient, Coriolis force and friction (frictional-geostrophic, as in GOLDSTEIN-type models). Only
