@@ -21,6 +21,7 @@ async function getDevice() {
 }
 function apply(m) { // edits to the model state: held back while a GPU chunk is in flight, so its read-back cannot overwrite them
   if (m.cmd === 'perturb') gcm.perturb(m.lat, m.lon, m.amp, m.width);
+  else if (m.cmd === 'tracer') gcm.tracer(m);
   else if (m.cmd === 'geo') gcm.setGeo(m.geo, m.elev, m.bathy);
   else if (m.cmd === 'dump') self.postMessage({ type: 'dump', dump: gcm.dump() });
 }
@@ -74,6 +75,6 @@ self.onmessage = async (e) => {
   else if (m.cmd === 'cell') { cellK = m.k; if (!busy) post(); }
   else if (m.cmd === 'speed') { stepsPerPost = m.steps; delay = m.delay; }
   else if (m.cmd === 'params') gcm.setParams(m.params);
-  else if (m.cmd === 'perturb' || m.cmd === 'geo' || m.cmd === 'dump') { if (busy) pending.push(m); else apply(m); }
+  else if (m.cmd === 'perturb' || m.cmd === 'tracer' || m.cmd === 'geo' || m.cmd === 'dump') { if (busy) pending.push(m); else apply(m); }
   else if (m.cmd === 'means') self.postMessage({ type: 'means', means: gcm.means(), partial: true });
 };

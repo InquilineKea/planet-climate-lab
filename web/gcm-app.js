@@ -119,6 +119,8 @@
     snow: { name: 'SNOWH · Snow depth on land', unit: 'cm', min: 0, max: 100, cm: 'gray', land: true, get: s => s.snow && (s.snowCm || (s.snowCm = Float32Array.from(s.snow, x => x / 3))) },
     tsoil: { name: 'Deep soil temperature', unit: '°C', min: -40, max: 40, cm: 'thermal', land: true, get: s => s.Td },
     soil: { name: 'SOILW · Soil moisture', unit: 'fraction', min: 0, max: 1, cm: 'soil', land: true, get: s => s.soil },
+    trAir: { name: 'Tracer in the air (release one from a selected cell)', unit: '% of peak', min: 0, max: 30, cm: 'speed', get: s => s.tracer && s.tracer.air },
+    trSea: { name: 'Tracer in the sea surface layer (release one from a selected sea cell)', unit: '% of peak', min: 0, max: 30, cm: 'speed', ocean: true, get: s => s.tracer && s.tracer.sea },
     geo: { name: 'Geography only', unit: '', min: 0, max: 1, cm: 'gray', get: () => null }
   };
   const laySel = $('layer');
@@ -450,6 +452,7 @@
     }
     $('probe').textContent = t;
   });
+  const trUI = { kind: '0', cont: false };
   let selK = -1, stkDirty = true; // the selected grid cell
   const sendCell = () => { stkDirty = true; if (worker) worker.postMessage({ cmd: 'cell', k: selK }); };
   $('stack').onchange = () => { stkDirty = true; };
@@ -859,6 +862,7 @@
       const o = snap.ocean, d = o.t3 != null;
       st.push([`${o.t1.toFixed(1)} / ${o.t2.toFixed(1)}${d ? ' / ' + o.t3.toFixed(1) : ''} °C`, `Ocean: mixed layer / ${d ? `to ${Math.round(o.thermoZ)} m / below` : 'below'}`]);
       if (snap.snow) { const nl = Math.round(Math.sqrt(geo.length / 2)), no = 2 * nl; let a = 0, w = 0, m = 0; for (let j = 0; j < nl; j++) { const c = Math.cos((j + 0.5 - nl / 2) * Math.PI / nl); for (let i = 0; i < no; i++) { const k = j * no + i; if (geo[k] !== 1) continue; w += c; if (snap.snow[k] > 15) a += c; if (snap.snow[k] > m) m = snap.snow[k]; } } if (w > 0) st.push([`${(100 * a / w).toFixed(0)} % / ${(m / 3).toFixed(0)} cm`, 'Snow: share of land covered (deeper than 5 cm) / deepest']); }
+      if (snap.tracer) { const t = snap.tracer, pc = x => (100 * x).toFixed(x > 0.995 && x < 1.005 ? 1 : 0) + '%'; st.push([[t.air ? pc(t.keptA) + ' air' : '', t.sea ? pc(t.keptO) + ' sea' : ''].filter(Boolean).join(' / '), `Tracer still there, of all released (${t.kind ? 'smoke or dust' : 'dye'}${t.src ? ', steady source' : ''})`]); }
       if (snap.iceVol != null) st.push([`${(snap.iceVol / 1e15).toFixed(1)} M km³`, 'Ice sheets: volume of land ice (Earth today: about 30)']);
       if (ref) { const d = snap.global.Ta - ref.snap.global.Ta; st.push([`${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)} °C`, `Global air temperature against the held reference (${ref.label})`]); }
       if (snap.carbon) { const c = snap.carbon, f = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(Math.abs(x) < 10 ? 2 : 0);
@@ -920,7 +924,7 @@
   let dirty = true, frame = 0;
   function tick() {
     frame++; { const t = performance.now(); if (!hw.ft) hw.ft = t; hw.fn++; if (t - hw.ft > 2000) { hw.fps = hw.fn * 1000 / (t - hw.ft); hw.ft = t; hw.fn = 0; } }
-    if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); if (selK >= 0 && frame % 30 === 0 && !(document.activeElement && document.activeElement.id === 'cellClear')) drawCell(); }
+    if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); if (selK >= 0 && frame % 30 === 0 && !(document.activeElement && /^(cellClear|tr\w+)$/.test(document.activeElement.id))) drawCell(); }
     if (hovDirty && frame % 12 === 0) { hovDirty = false; drawHov(); }
     stepParticles(); compose(); present();
     requestAnimationFrame(tick);
@@ -932,7 +936,7 @@
     const dla = 180 / NLAT, dlo = 360 / NLON, R = +$('radius').value * 6371, km2 = R * R * (dlo * DEG) * (Math.sin((la + dla / 2) * DEG) - Math.sin((la - dla / 2) * DEG));
     let h = `<b>Selected cell</b> ${Math.abs(la).toFixed(1)}°${la >= 0 ? 'N' : 'S'} ${Math.abs(lo).toFixed(1)}°${lo >= 0 ? 'E' : 'W'} · row ${j + 1} of ${NLAT}, column ${i + 1} of ${NLON} · ${Math.round(km2).toLocaleString()} km² · ` +
       (land ? `land, ${Math.round(elev[k]).toLocaleString()} m above sea level` : geo[k] === 2 ? 'submerged ridge' : `sea, ${bathy[k] > 0 ? Math.round(bathy[k]).toLocaleString() + ' m deep' : 'depth set by the model'}`) +
-      ` <button id="cellClear">Clear</button><div class="cellgrid">`;
+      ` <button id="cellClear">Clear</button><div class="trbar" title="A tracer is a dye that changes nothing: it only shows where the winds carry what starts in this cell, or, released into the sea, where something floating would drift (slowly: years to cross an ocean). Dye is never lost; smoke or dust settles in about 20 days and is washed out by rain. A steady source keeps adding one puff a day until you release again or clear."><b>Tracer</b> <select id="trKind"><option value="0">Dye (never lost)</option><option value="1">Smoke or dust (rains out)</option></select> <label class="chk"><input type="checkbox" id="trCont"> steady source</label> <button id="trAirB">Release into the air</button>${land ? '' : ' <button id="trSeaB">Release into the sea</button>'} <button id="trClr">Clear tracer</button></div><div class="cellgrid">`;
     if (snap) {
       const dir = (u, v) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((Math.atan2(-u, -v) / DEG + 360) % 360) / 45) % 8];
       const item = (v, n) => `<div><b>${v}</b><span>${n}</span></div>`;
@@ -946,6 +950,11 @@
       }
     }
     el.innerHTML = h + '</div><div id="prof" class="profbox"></div><p class="hint">Column under the cell, top of the air first. Air levels hold equal mass. In Blocks, "Layers" draws these as stacked blocks (colour: air -70 to 40 °C, ocean -2 to 30 °C).</p>'; $('cellClear').onclick = () => { selK = -1; sendCell(); drawCell(); };
+    $('trKind').value = trUI.kind; $('trCont').checked = trUI.cont;
+    $('trKind').onchange = () => { trUI.kind = $('trKind').value; }; $('trCont').onchange = () => { trUI.cont = $('trCont').checked; };
+    const rel = (sea) => { if (!worker) return; worker.postMessage({ cmd: 'tracer', k: selK, sea, cont: trUI.cont, kind: +trUI.kind }); layer = sea ? 'trSea' : 'trAir'; laySel.value = layer; drawLegend(); };
+    $('trAirB').onclick = () => rel(false); if ($('trSeaB')) $('trSeaB').onclick = () => rel(true);
+    $('trClr').onclick = () => { if (worker) worker.postMessage({ cmd: 'tracer', clear: true }); };
     drawProfile();
   }
   function drawProfile() { // the column under the selected cell: a table of every air level and ocean layer, and two curves
@@ -953,9 +962,10 @@
     if (!col || col.k !== selK) { box.innerHTML = '<p class="hint">Waiting for the model to send this column…</p>'; return; }
     const L = col.levels, n = L.length, sw = (c) => `<i class="sw" style="background:rgb(${c.map(x => Math.round(x * 255)).join(',')})"></i>`;
     const dir = (u, v) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((Math.atan2(-u, -v) / DEG + 360) % 360) / 45) % 8];
-    let h = '<canvas id="profC" width="250" height="' + (40 + 19 * n) + '"></canvas><table class="prof"><tr><th></th><th>Pressure</th><th>Height</th><th>Temp.</th><th>Rel. hum.</th><th>Vapour</th><th>Wind</th></tr>';
-    for (const v of L) h += `<tr><td>${sw(tCol(v.T))}</td><td>${v.p.toFixed(0)} hPa</td><td>${v.z.toFixed(1)} km</td><td>${v.T.toFixed(1)} °C</td><td>${isFinite(v.rh) ? v.rh.toFixed(0) + ' %' : '–'}</td><td>${isFinite(v.rh) ? (v.q < 1 ? v.q.toFixed(3) : v.q.toFixed(1)) + ' g/kg' : '–'}</td><td>${Math.hypot(v.u, v.v).toFixed(1)} m/s ${dir(v.u, v.v)}</td></tr>`;
-    h += `<tr class="sfc"><td>${sw(tCol(col.Ts))}</td><td colspan="6">Surface ${col.Ts.toFixed(1)} °C, air just above it ${col.Ta.toFixed(1)} °C` + (col.ice > 0 ? `, sea ice ${col.ice.toFixed(2)} m thick` : '') + '</td></tr>';
+    const trS = L.reduce((a, v) => a + (v.tr || 0), 0);
+    let h = '<canvas id="profC" width="250" height="' + (40 + 19 * n) + '"></canvas><table class="prof"><tr><th></th><th>Pressure</th><th>Height</th><th>Temp.</th><th>Rel. hum.</th><th>Vapour</th><th>Wind</th>' + (trS > 0 ? '<th title="Share of the air tracer in this column that sits in each level">Tracer</th>' : '') + '</tr>';
+    for (const v of L) h += `<tr><td>${sw(tCol(v.T))}</td><td>${v.p.toFixed(0)} hPa</td><td>${v.z.toFixed(1)} km</td><td>${v.T.toFixed(1)} °C</td><td>${isFinite(v.rh) ? v.rh.toFixed(0) + ' %' : '–'}</td><td>${isFinite(v.rh) ? (v.q < 1 ? v.q.toFixed(3) : v.q.toFixed(1)) + ' g/kg' : '–'}</td><td>${Math.hypot(v.u, v.v).toFixed(1)} m/s ${dir(v.u, v.v)}</td>${trS > 0 ? `<td>${(100 * v.tr / trS).toFixed(0)} %</td>` : ''}</tr>`;
+    h += `<tr class="sfc"><td>${sw(tCol(col.Ts))}</td><td colspan="7">Surface ${col.Ts.toFixed(1)} °C, air just above it ${col.Ta.toFixed(1)} °C` + (col.ice > 0 ? `, sea ice ${col.ice.toFixed(2)} m thick` : '') + '</td></tr>';
     const m = (z) => z < 1000 ? z.toFixed(0) + ' m' : (z / 1000).toFixed(2) + ' km';
     if (col.ocean) col.ocean.forEach((o, q) => { h += `<tr><td>${sw(oCol(o.T))}</td><td colspan="2">${q ? 'Ocean' : 'Mixed layer'} ${m(o.top)} to ${m(o.bot)}</td><td>${o.T.toFixed(2)} °C</td><td colspan="3">${o.S.toFixed(2)} g/kg salt</td></tr>`; });
     else if (col.soil) { const s = col.soil;

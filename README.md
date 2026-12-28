@@ -77,6 +77,16 @@ simplified, resolution is coarse, and runs are short.
   tilts, scroll zooms. A click on any view selects a cell: it is outlined, and a panel lists its
   position, area, height or depth, winds, and the value of every layer that has data there. Block
   heights show land elevation only and the sea is flat.
+- **Tracers**: with a cell selected, release a dye into the air or (from a sea cell) into the sea and
+  watch where it goes; the layers "Tracer in the air" and "Tracer in the sea surface layer" show it
+  as a share of its present peak. The air tracer rides the winds of every level, moves up and down
+  with the rising and sinking air, and mixes between levels (in half a day near the ground, slower
+  aloft, faster where it rains). "Dye" is never lost; "Smoke or dust" settles in about 20 days and
+  is washed out by rain. The sea tracer floats: it stays in the mixed layer and rides the surface
+  currents plus the wind's Ekman drift, so it gathers where surface water converges. Those flows
+  are a few cm/s, so it needs model years to cross a basin. A steady source adds one
+  puff a day. The tracer changes nothing in the model, is moved on the CPU (also in GPU runs) with a
+  simple upwind scheme that smears it, and is not kept by Save run.
 - **Column under a cell**: the cell panel lists every air level (pressure, height, temperature,
   humidity, wind) and every ocean layer (depth range, temperature, salt) or the ground (two soil
   layers, snow, ice sheet), with temperature and humidity curves. In Blocks, "Layers" draws them as

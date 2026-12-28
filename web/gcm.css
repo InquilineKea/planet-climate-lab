@@ -58,3 +58,6 @@ table.prof td[colspan] { text-align:left; }
 table.prof tr.sfc td { border-top:1px solid var(--line); border-bottom:1px solid var(--line); color:var(--mute); }
 .sw { display:inline-block; width:12px; height:12px; border-radius:2px; vertical-align:middle; }
 #profC { width:250px; height:auto; flex:none; display:block; }
+.cell .trbar { clear:both; margin:6px 0 2px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.cell .trbar button { float:none; }
+.cell .trbar select { width:auto; }

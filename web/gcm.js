@@ -1542,6 +1542,7 @@
         if (B) { e1 = totalEnergy(); bud.filter += e1 - e0; bud.t += dt; }
         if (FX) { fixApply(1); fix.toa += (toaNow() + p.geoFlux) * dt; fix.t += dt; if (nstep % FIXN === FIXN - 1) fixUpdate(); }
         if (nstep % 8 === 0) accumulate();
+        if (tr.on && nstep % 8 === 7) tracerStep(8 * dt);
         nstep++; time += dt; acc.t += dt;
       }
     }
@@ -1601,7 +1602,7 @@
         Ts: f32(Ts), Ta: f32(TaC), ul, vl, uu, vu, uc, vc, ice, z, psa, sol: f32(sol2), t500, precip: pr, q: Float32Array.from(q, x => x * 1000),
         to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, depth: f32(depth), sss: OCN ? f32(Ss) : null, ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(), gasF, fix: { rate: fix.rate, leak: fix.leak },
         cloud: f32(cloud), soil: Float32Array.from(Wsoil, x => x / p.soilMax), snow: f32(snow), Td: f32(Td), iceH: p.iceAccel > 0 ? f32(iceH) : null, iceVol: p.iceAccel > 0 ? iceVolume() : null, tree: p.vegDyn > 0 && vegOn ? f32(vTree) : null, grass: p.vegDyn > 0 && vegOn ? f32(vGrass) : null, cLand: vegOn ? f32(cLand) : null,
-        carbon: car.on ? { ppm: car.atm / PPM_GT, atm: car.atm, land: car.land, surf: car.surf, deep: car.deep, npp: car.npp, resp: car.resp, sea: car.sea, weath: car.weath, volc: car.volc, emit: car.emit } : null, elev: f32(elev)
+        carbon: car.on ? { ppm: car.atm / PPM_GT, atm: car.atm, land: car.land, surf: car.surf, deep: car.deep, npp: car.npp, resp: car.resp, sea: car.sea, weath: car.weath, volc: car.volc, emit: car.emit } : null, elev: f32(elev), tracer: tracerSnap()
       };
     }
     // temperature of one lower layer as a map (l < 0: the water at the sea floor); columns too shallow for it show the layer above
@@ -1712,8 +1713,109 @@
           }
         }
       }
-      hydro(); accumulate();
+      hydro(); accumulate(); tracerStep(m * dt);
       nstep += m; time += m * dt; acc.t += m * dt;
+    }
+    // ---- tracers: a passive dye in the air (every level) and in the ocean mixed layer, carried by the model's winds and
+    // surface currents. Moved on the CPU in sub-steps of its own, so it works the same in CPU and GPU runs.
+    const trA = [], trD = [], trO = F(), trB = F(), trU = F(), trV = F(), tr = { on: false, kind: 0, src: null, relA: 0, relO: 0 };
+    function tracer(m) {
+      if (m.clear) { tr.on = false; tr.src = null; tr.relA = tr.relO = 0; trO.fill(0); for (const a of trA) a.fill(0); return; }
+      if (!trA.length) for (let l = 0; l < NL; l++) { trA.push(F()); trD.push(F()); }
+      if (m.kind != null) tr.kind = m.kind;
+      if (m.stop) { tr.src = null; return; }
+      if (!(m.k >= 0 && m.k < n)) return;
+      const sea = !!m.sea && geo[m.k] === OCEAN, cj = cosc[Math.floor(m.k / nlon)];
+      tr.on = true; tr.src = m.cont ? { k: m.k, sea } : null;
+      if (sea) { trO[m.k] += 1; tr.relO += cj; } else { trA[NB][m.k] += 1; tr.relA += cj; }
+    }
+    const TRC = 0.2;
+    function tracerStep(dtT) {
+      if (!tr.on) return;
+      if (tr.src) { // a steady source: one puff's worth a day
+        const k = tr.src.k, a = dtT / 86400, cj = cosc[Math.floor(k / nlon)];
+        if (tr.src.sea && geo[k] === OCEAN) { trO[k] += a; tr.relO += a * cj; } else if (!tr.src.sea) { trA[NB][k] += a; tr.relA += a * cj; }
+      }
+      // air: upwind transport by the mass flux through the open part of each face; the vertical flux closes each cell's budget
+      let cm = 0;
+      for (let l = 0; l < NL; l++) { const U = u[l], V = v[l]; for (let j = 0; j < nlat; j++) { const o = j * nlon, rx = 1 / (RE * Math.max(cosc[j], TRC) * dlam), ry = 1 / (RE * dphi); for (let i = 0; i < nlon; i++) { const c = Math.abs(U[o + i]) * rx + Math.abs(V[o + i]) * ry; if (c > cm) cm = c; } } }
+      const ns = Math.min(400, Math.max(1, Math.ceil(cm * dtT / 0.45))), h = dtT / ns;
+      for (let l = 0; l < NL; l++) {
+        const U = u[l], V = v[l], HU = hU[l], HV = hV[l], Dl = trD[l];
+        for (let j = 0; j < nlat; j++) {
+          const o = j * nlon, rd = 1 / (RE * cosc[j]), ce = cose[j], cn = cose[j + 1];
+          for (let i = 0; i < nlon; i++) { const ip = o + (i + 1 === nlon ? 0 : i + 1), k = o + i; Dl[k] = ((U[ip] * HU[ip] - U[k] * HU[k]) / dlam + ((j < nlat - 1 ? V[k + nlon] * cn * HV[k + nlon] : 0) - (j > 0 ? V[k] * ce * HV[k] : 0)) / dphi) * rd; }
+        }
+      }
+      for (let k = 0; k < n; k++) { let m = 0; for (let l = 0; l < NL; l++) m += trD[l][k]; trB[k] = m / NL; }
+      for (let s = 0; s < ns; s++) {
+        for (let l = 0; l < NL; l++) {
+          const U = u[l], V = v[l], HU = hU[l], HV = hV[l], Q = trA[l], T = colTmp; T.set(Q);
+          for (let j = 0; j < nlat; j++) {
+            const o = j * nlon, rd = h / (RE * cosc[j]), rdx = h / (RE * Math.max(cosc[j], TRC)), ce = cose[j], cn = cose[j + 1]; // east-west transport is slowed in the rows nearest the poles, where the cells are narrow
+            for (let i = 0; i < nlon; i++) {
+              const im = o + (i === 0 ? nlon - 1 : i - 1), ip = o + (i + 1 === nlon ? 0 : i + 1), k = o + i, c = T[k];
+              const ue = U[ip] * HU[ip], uw = U[k] * HU[k], vs = j > 0 ? V[k] * ce * HV[k] : 0, vn = j < nlat - 1 ? V[k + nlon] * cn * HV[k + nlon] : 0;
+              const fx = ue * (ue > 0 ? c : T[ip]) - uw * (uw > 0 ? T[im] : c);
+              const fy = (vn !== 0 ? vn * (vn > 0 ? c : T[k + nlon]) : 0) - (vs !== 0 ? vs * (vs > 0 ? T[k - nlon] : c) : 0);
+              Q[k] = c - fx / dlam * rdx - fy / dphi * rd; // pure flux form: the total is kept exactly
+            }
+          }
+        }
+        for (let k = 0; k < n; k++) {
+          let cum = 0;
+          for (let l = 0; l < NL - 1; l++) { // air leaving the bottom of level l (per second, as a share of the level's mass)
+            cum -= trD[l][k] - trB[k];
+            const f = h * cum * (cum > 0 ? trA[l][k] : trA[l + 1][k]); trA[l][k] -= f; trA[l + 1][k] += f;
+          }
+        }
+        for (let l = 0; l < NL; l++) { const Q = trA[l]; for (let k = 0; k < n; k++) if (Q[k] < 0) Q[k] = 0; }
+      }
+      // turbulent and convective mixing between neighbouring levels: half a day near the ground, slower aloft, faster where it rains
+      for (let l = NL - 2, tau = 0.5 * 86400; l >= 0; l--, tau = Math.min(tau * 2, 20 * 86400)) {
+        const A = trA[l], B = trA[l + 1];
+        for (let k = 0; k < n; k++) { const x = 0.5 * Math.min(1, dtT / tau * (1 + precip[k] * 43200)) * (B[k] - A[k]); A[k] += x; B[k] -= x; }
+      }
+      if (tr.kind === 1) { // smoke or dust: settles in about 20 days and is washed out by rain
+        for (let l = 0; l < NL; l++) { const Q = trA[l]; for (let k = 0; k < n; k++) Q[k] *= Math.exp(-dtT / 86400 * (0.05 + 0.3 * precip[k] * 86400)); }
+      }
+      // sea: a floating tracer in the mixed layer, carried by the surface currents plus the wind's Ekman drift, so it
+      // gathers where surface water converges
+      let co = 0;
+      for (let j = 0; j < nlat; j++) {
+        const o = j * nlon, rx = 1 / (RE * Math.max(cosc[j], 0.2) * dlam), ry = 1 / (RE * dphi);
+        for (let i = 0; i < nlon; i++) {
+          const k = o + i, kw = o + (i === 0 ? nlon - 1 : i - 1), wet = geo[k] === OCEAN;
+          trU[k] = wet && geo[kw] === OCEAN ? p.ocAdv * uo[k] + 0.5 * (ekU[k] + ekU[kw]) / ML : 0;
+          trV[k] = wet && j > 0 && geo[k - nlon] === OCEAN ? (p.ocAdv * vo[k] + 0.5 * (ekV[k] + ekV[k - nlon]) / ML) * cose[j] : 0;
+          const c = Math.abs(trU[k]) * rx + Math.abs(trV[k]) * ry; if (c > co) co = c;
+        }
+      }
+      const no = Math.min(400, Math.max(1, Math.ceil(co * dtT / 0.25))), ho_ = dtT / no;
+      for (let s = 0; s < no; s++) {
+        for (let k = 0; k < n; k++) colTmp[k] = geo[k] === OCEAN ? trO[k] : 0;
+        for (let j = 0; j < nlat; j++) {
+          const o = j * nlon, rd = ho_ / (RE * Math.max(cosc[j], 0.2));
+          for (let i = 0; i < nlon; i++) {
+            const k = o + i; if (geo[k] !== OCEAN) { trO[k] = 0; continue; }
+            const im = i === 0 ? nlon - 1 : i - 1, ip = i + 1 === nlon ? 0 : i + 1, c = colTmp[k];
+            const ue = trU[o + ip], uw = trU[k], vs = trV[k], vn = j < nlat - 1 ? trV[k + nlon] : 0;
+            const fx = ue * (ue > 0 ? c : colTmp[o + ip]) - uw * (uw > 0 ? colTmp[o + im] : c);
+            const fn = vn > 0 ? vn * c : vn < 0 ? vn * colTmp[k + nlon] : 0, fs = vs > 0 ? vs * colTmp[k - nlon] : vs < 0 ? vs * c : 0;
+            trO[k] = Math.max(0, c - (fx / dlam + (fn - fs) / dphi) * rd);
+          }
+        }
+      }
+    }
+    function tracerSnap() { // column-mean air tracer and mixed-layer tracer as % of their present peak, and the share of the release still there
+      if (!tr.on) return null;
+      const air = new Float32Array(n), sea = new Float32Array(n); let ma = 0, mo = 0, ta = 0, to = 0;
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
+        const k = j * nlon + i; let a = 0; for (let l = 0; l < NL; l++) a += trA[l][k]; a /= NL;
+        air[k] = a; sea[k] = geo[k] === OCEAN ? trO[k] : NaN; if (a > ma) ma = a; if (trO[k] > mo) mo = trO[k]; ta += a * NL * cosc[j]; to += trO[k] * cosc[j];
+      }
+      for (let k = 0; k < n; k++) { air[k] *= 100 / (ma || 1); sea[k] *= 100 / (mo || 1); }
+      return { air: tr.relA > 0 ? air : null, sea: tr.relO > 0 ? sea : null, keptA: tr.relA > 0 ? ta / tr.relA : NaN, keptO: tr.relO > 0 ? to / tr.relO : NaN, peakA: ma, peakO: mo, kind: tr.kind, src: !!tr.src };
     }
     // ---- one column, and one latitude row of columns, for the grid-cell explorer ---------------------
     function colAir(k, l) { // temperature (K), humidity (kg/kg) and saturation humidity of level l (0 is the top)
@@ -1725,7 +1827,7 @@
       for (let l = NL - 1; l >= 0; l--) {
         const [T, qv, qs] = colAir(k, l), pm = sig[l] * PS;
         z += RD * (isFinite(Tlow) ? 0.5 * (T + Tlow) : T) / G * Math.log(pLow / pm); pLow = pm; Tlow = T;
-        lev.unshift({ p: pm / 100, z: z / 1000, T: T - 273.15, q: qv * 1000, rh: CLASSIC && l !== NB ? NaN : 100 * qv / qs, u: 0.5 * (u[l][k] + u[l][ip]), v: 0.5 * (v[l][k] + v[l][k + nlon]) });
+        lev.unshift({ p: pm / 100, z: z / 1000, T: T - 273.15, q: qv * 1000, rh: CLASSIC && l !== NB ? NaN : 100 * qv / qs, u: 0.5 * (u[l][k] + u[l][ip]), v: 0.5 * (v[l][k] + v[l][k + nlon]), tr: tr.on && tr.relA > 0 ? trA[l][k] : null });
       }
       const o = { k, j, levels: lev, Ts: Ts[k], Ta: TaC[k], land: geo[k] === LAND };
       if (geo[k] === LAND) o.soil = { top: Tl[k], deep: Td[k], snow: snow[k], water: Wsoil[k] / p.soilMax, ice: iceH[k] };
@@ -1759,7 +1861,7 @@
       if (p.iceAccel > 0) elevFromIce();
       stRev++; hydro(); return true;
     }
-    return { params: p, geo, step, snapshot, column, slice, dump, restore, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, Td, snow, iceH, bedOff, eIce, vTree, vGrass, cLand, car, uo, vo, ho, D, To, Ss, So, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
+    return { params: p, geo, step, snapshot, column, slice, tracer, dump, restore, means, resetAcc, setParams, setGeo, perturb, stepsPerDay, dt, diurnal, solarDay, nlev: NL, sigma: sig, state: { u, v, th, eta, q, qL, E, Tl, Td, snow, iceH, bedOff, eIce, vTree, vGrass, cLand, car, uo, vo, ho, D, To, Ss, So, depth, hL, nz }, oceanDeep, oceanMeans, radCRE, totalEnergy, budget: bud, fix,
       gpu: { rot: () => ({ om2: 2 * OMEGA, rev: rotRev }), physParams, pre: gpuPre, post: gpuPost, rev: () => stRev, sfc: { Tl, Wsoil, Ts, precip, evap, cloud, taux, tauy, netSfc, asrF, olrF, TaC, Td, snow }, rad: { on: BAND, every: radEvery, nr: NR, ray: p.rayScale, mw: 287 / RD, pre: gpuRadPre, cpu: { step: radStep, H: radH, sw: radSw, l0: radL0, kl: radKl, wBar }, G, o3: radIn && radIn.o3, sfrac: radIn && radIn.sfrac, aer: radIn && radIn.aer }, fixed: { rAv, rAn, rMu, geo, elev, dzdx, dzdy, sol2, E, albL }, thick: { hC, hU, hV }, albO, hemiW, sig },
       // everything the WebGPU port of the dynamical core (gpu-dyn.js) needs to reproduce dynStep
       dyn: { NL, NQ, CLASSIC, nlat, nlon, RE, OMEGA, NU, CP, EPS, c2: p.cExt * p.cExt, PI, PIh, wLo, wHi, PI1, cosc, cose, fe, capArea, dxe, dxeE, dy, dlam, dphi, wC, wE } };
