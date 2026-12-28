@@ -80,6 +80,7 @@
     div: [[0, '#143d8f'], [.5, '#f2f2f2'], [1, '#9c1c1c']],
     speed: [[0, '#0d1b2a'], [.3, '#1f6f8b'], [.6, '#9bd08a'], [.85, '#f6d743'], [1, '#f2603a']],
     soil: [[0, '#c9a36a'], [.5, '#8fb360'], [1, '#1e6b52']],
+    relief: [[0, '#2f7d4a'], [.08, '#8fb360'], [.2, '#e0d08a'], [.4, '#c08a4a'], [.6, '#8a5a3c'], [.8, '#b9b2ad'], [1, '#ffffff']],
     biome: BIOME.map((b, i) => [i / (BIOME.length - 1), b[1]])
   };
   const mag = (a, b) => { const o = new Float32Array(N); for (let k = 0; k < N; k++) o[k] = Math.hypot(a[k], b[k]); return o; };
@@ -104,7 +105,7 @@
     biome: { name: 'BIOME · Vegetation zones (settle after one model year)', unit: '', min: 0, max: 8, cm: 'biome', land: true, get: s => s.biome },
     alb: { name: 'ALBEDO · Share of sunlight reflected to space', unit: '', min: 0, max: 0.8, cm: 'gray', get: s => s.alb },
     sol: { name: 'SOLIN · Sunlight reaching the planet', unit: 'W/m²', min: 0, max: 1400, cm: 'speed', get: s => s.sol },
-    elev: { name: 'PHIS · Terrain height', unit: 'm', min: 0, max: 8000, cm: 'soil', land: true, get: s => (s && s.elev) || elev },
+    elev: { name: 'PHIS · Terrain height', unit: 'm', min: 0, max: 6000, cm: 'relief', land: true, get: s => (s && s.elev) || elev },
     tree: { name: 'Tree cover (needs Plant cover: grows and spreads)', unit: '%', min: 0, max: 100, cm: 'soil', land: true, get: s => s.tree && (s.treeP || (s.treeP = Float32Array.from(s.tree, x => x * 100))) },
     grass: { name: 'Grass and shrub cover (needs Plant cover: grows and spreads)', unit: '%', min: 0, max: 100, cm: 'soil', land: true, get: s => s.grass && (s.grassP || (s.grassP = Float32Array.from(s.grass, x => x * 100))) },
     cland: { name: 'Carbon in plants and soil (after one model year)', unit: 'kg/m²', min: 0, max: 40, cm: 'soil', land: true, get: s => s.cLand },

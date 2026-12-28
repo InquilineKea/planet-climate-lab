@@ -3,7 +3,7 @@
    cover is scattered in the proportions the model holds for the cell. A picture of the cell, not a finer simulation. */
 (function (root) {
   const S = 20, HS = 0.8 / 9000; // columns per cell side; view height per metre (a cell is 1 wide, so heights are stretched)
-  const BIO = [[0, 0], [0, 0], [0.02, 0.5], [0.7, 0.2], [0.65, 0.3], [0.05, 0.8], [0, 0.05], [0.2, 0.65], [0.9, 0.1]]; // tree and grass share by vegetation zone, used when plant cover is not being grown
+  const BIO = [[0, 0], [0, 0], [0, 0.3], [0.7, 0.2], [0.65, 0.3], [0.05, 0.8], [0, 0.05], [0.2, 0.65], [0.9, 0.1]]; // tree and grass share by vegetation zone, used when plant cover is not being grown
   const hash = (x, y) => { let h = (x * 374761393 + y * 668265263) | 0; h = (h ^ (h >>> 13)) * 1274126177 | 0; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
   function vnoise(x, y) {
     const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
@@ -86,7 +86,7 @@
             if (d.sheet > 1) { c = [0.86, 0.93, 0.98]; top += Math.min(0.08, d.sheet * HS * 0.3); }
             else if (r1 < fsn || (tc < -4 && h > d.elev + 250)) c = [0.95, 0.96, 0.98];
             else if (r2 < shares[0] * Math.max(0, Math.min(1, tc / 6))) { c = cold ? [0.1, 0.27, 0.16] : [0.12, 0.36, 0.13]; tree = 1; }
-            else if (r2 < shares[0] + shares[1]) { const wv = Math.min(1, d.soil * 1.5); c = [0.5 - 0.22 * wv, 0.55 - 0.02 * wv, 0.22]; }
+            else if (r2 < shares[0] + shares[1]) { const wv = Math.min(1, d.soil * 1.5); c = d.biome === 2 && d.tree == null ? [0.5, 0.47, 0.3] : [0.5 - 0.22 * wv, 0.55 - 0.02 * wv, 0.22]; } // tundra: dull steppe
             else if (h > d.elev + 0.5 * relief[k] + 200 || tc < 0) c = [0.45, 0.43, 0.41]; // bare rock
             else { const wv = Math.min(1, d.soil * 1.5); c = [0.76 - 0.3 * wv, 0.66 - 0.28 * wv, 0.44 - 0.2 * wv]; } // sand to dark soil
           }
