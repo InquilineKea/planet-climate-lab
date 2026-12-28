@@ -184,6 +184,20 @@ simplified, resolution is coarse, and runs are short.
   against 2.7 observed (was 1.6 to 1.7). Not fixed: the Southern Ocean is 4 to 10 C too warm with
   little sea ice (it absorbs 15 to 20 W/m2 too much sunlight, a cloud bias full models share), the
   southern surface westerlies are still near zero, and both jets peak near 25 degrees.
+- **Southern Ocean (Simple radiation)**: the south was warm because the model's southern hemisphere
+  absorbed about 6 W/m2 more sunlight than the northern one, while Earth's two hemispheres reflect
+  the same share. Snow-free land was brighter than the sea around it; in the Simple scheme the sea
+  now stands for its cloudier sky and the two are equal (`albLand` 0). Reflectivity also rises
+  faster toward the poles (`albLatK`), deep lasting snow takes an ice-sheet albedo (`snowDeep`,
+  `albSheet`), mixing under the surface layer is cut to a fifth across latitudes where the sea
+  circles the planet unbroken (`ocKhOpen`), and the outgoing-heat constant was retuned (`A` 200).
+  Modern Earth at year 10 on GPU: temperature RMS error 3.2 C (was 3.8), the Southern Ocean 1.5 to
+  2 C too warm (was 4 to 6), Antarctica about 3 C too warm (was 9), Antarctic sea ice 13 to 17
+  million km2 against 18.6 observed (was 5), southern surface westerlies up to 4.7 m/s zonal mean.
+  Not fixed: the north is still 4 to 5 C too cold poleward of 55N with too much sea ice, both jets
+  still peak near 27 degrees, and the Banded scheme keeps its warm south (it does not use these
+  albedos). The split of ocean heat transport into its four parts is in the averaged output
+  (`HOd`, `HOl`, `HOm`, `HOa`). `?gp={"name":value}` in the address sets any model constant.
 - **Energy over terrain**: terrain narrows the faces between cells (thin walls), but the wind at a
   narrowed face was still turned by the Coriolis force, slowed by drag and counted as kinetic energy
   as if the whole face were open. Slowing it then released heat that had never been taken from the

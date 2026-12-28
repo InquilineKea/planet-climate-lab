@@ -21,7 +21,12 @@
     filterLat: 45,       // polar Fourier filter poleward of this latitude
     tauDragOcean: 1.2, tauDragLand: 0.6, // days, lower-level Rayleigh drag
     dthMin: 26,          // K, minimum theta(250) - theta(750): unresolved dry stabilisation
-    A: 197.2,            // W m-2, outgoing heat at 0 C in the Simple radiation (the energy-balance model's own value is 191.7; raised so that Modern Earth settles near its observed temperature)
+    A: 200,              // W m-2, outgoing heat at 0 C in the Simple radiation (the energy-balance model's own value is 191.7; raised so that Modern Earth settles near its observed temperature)
+    // Simple radiation: the planet's reflectivity rises 2.26 times faster toward the poles than in the energy-balance model
+    // (0.07 against 0.031: low sun and the cloudy high-latitude seas), and snow-free land reflects no more than the sea
+    // around it (land is brighter than water, but the sky over the sea is cloudier). Earth's two hemispheres reflect the
+    // same share of sunlight; with brighter land the model's land-rich north absorbed about 6 W m-2 less than the south.
+    albLatK: 2.26, albLand: 0,
     tauConv: 4,          // hours
     convDry: 0.5,        // sinking between convective clouds dries the layers they pass (0 = off; multi-level only)
     iceSat: 1,           // below freezing, rain-out and cloud use saturation over ice (0 = over liquid water at every temperature)
@@ -46,6 +51,7 @@
     shelfKm: 500,        // km, distance over which the generated sea floor drops from the coast to the abyss
     ocKv: 1e-5,          // vertical diffusivity, m2 s-1
     ocKhTop: 1000, ocKhDeep: 500, // lateral mixing just under the mixed layer and in the deepest layer, m2 s-1
+    ocKhOpen: 0.2,       // that mixing, north-south, across latitudes where the sea circles the planet with no land in the way: no gyres there, only eddies
     ocMoc: 0.3,          // strength of the density-driven currents through all ocean layers (overturning circulation); 0 leaves only the mixed layer moving
     ocMocGyre: 0,        // share of the east-west and gyre part of those currents that carries heat and salt (the overturning part always does)
     ocSalt: 35,          // mean ocean salinity (g/kg); 0 is a fresh-water ocean. Salinity changes with evaporation, rain and sea ice, moves with the water, and makes it denser
@@ -104,6 +110,7 @@
     // carbon cycle: CO2 exchanged between air, plants and soil, the surface and deep ocean, volcanoes and rock weathering.
     // carbon multiplies every flux (0 = off: CO2 stays where the slider puts it); emissions in Gt of carbon per year
     carbon: 0, carbEmit: 0, carbVolc: 0.1, carbWeath: 1,
+    snowDeep: 1000, albSheet: 0.68, // kg m-2 of snow at which nothing shows through any more, and the albedo of such an ice-sheet surface (Simple radiation)
     snowAlb: 0.7, // how far full snow cover moves the land albedo toward albIce (trees and rough ground show through)
     // global energy fixer (as in CAM): the dynamical core does not conserve energy exactly, so the energy the model
     // gains or loses beyond the radiation at the top of the atmosphere is measured and removed as uniform heating of the air
@@ -548,7 +555,7 @@
     // ---- physics -------------------------------------------------------------------------
     const albO = new Float64Array(nlat), hemiW = new Float64Array(nlat), sol = new Float64Array(nlat);
     for (let j = 0; j < nlat; j++) {
-      albO[j] = p.albOcean0 + p.albOcean2 * 0.5 * (3 * sinc[j] * sinc[j] - 1);
+      albO[j] = p.albOcean0 + p.albLatK * p.albOcean2 * 0.5 * (3 * sinc[j] * sinc[j] - 1);
       hemiW[j] = 0.5 * (1 + Math.tanh(lat[j] / (15 * DEG)));
     }
     let tN = 15, tS = 15;
@@ -749,7 +756,8 @@
           if (land) {
             ts = Tl[k];
             const fs = fsn = snow[k] / (snow[k] + p.snowRamp), a0 = Math.min(albO[j] + albL[k], p.albIce);
-            alb = a0 + (p.albIce - a0) * fs * p.snowAlb;
+            const fd = Math.min(1, snow[k] / p.snowDeep); // deep lasting snow buries everything and stays clean: ice-sheet albedo
+            alb = a0 + (p.albIce + (p.albSheet - p.albIce) * fd - a0) * fs * (p.snowAlb + (1 - p.snowAlb) * fd);
             const beta = Math.min(1, Wsoil[k] / (0.75 * p.soilMax)) * (1 - fs) + fs, gd = p.landK * (ts - Td[k]);
             { const qs0 = qsat(ts + 273.15, PS); ev = ch * beta * Math.max(0, qs0 - Math.max(qq / qSR, 0.5 * p.blRH * qs0)); }
             fl = lw0 + lwc * (ts - ta);
@@ -949,7 +957,7 @@
         for (let j = 0; j < nlat - 1; j++) cE[j] = (geo[j * nlon + i] !== LAND && geo[(j + 1) * nlon + i] !== LAND) ? ohtF * Do[j] * cosE[j] / dphi : 0;
         tridiag(colT, cE, capc, dto);
         for (let j = 0; j < nlat; j++) if (capc[j] < 1e29) E[j * nlon + i] += Co * (colT[j] - colO[j]);
-        for (let j = 0; j < nlat - 1; j++) acc.HO[j] -= Hscale * cE[j] * (colT[j + 1] - colT[j]) * dto;
+        for (let j = 0; j < nlat - 1; j++) { const f = Hscale * cE[j] * (colT[j + 1] - colT[j]) * dto; acc.HO[j] -= f; acc.HOd[j] -= f; }
         if (OCN) { // salt spreads the same way
           for (let j = 0; j < nlat; j++) colT[j] = capc[j] < 1e29 ? Ss[j * nlon + i] : 0;
           tridiag(colT, cE, capc, dto);
@@ -966,10 +974,10 @@
         let any = false;
         for (let j = 0; j < nlat; j++) { const k = j * nlon + i; if (h[k] > 0) { colT[j] = T[k]; capc[j] = cw * h[k]; any = true; } else { colT[j] = 0; capc[j] = 1e30; } }
         if (!any) continue;
-        for (let j = 0; j < nlat - 1; j++) cE[j] = D * Math.min(h[j * nlon + i], h[(j + 1) * nlon + i]) * cosE[j] / dphi;
+        for (let j = 0; j < nlat - 1; j++) cE[j] = D * (ebmGeom.blockedE[j] ? 1 : p.ocKhOpen) * Math.min(h[j * nlon + i], h[(j + 1) * nlon + i]) * cosE[j] / dphi;
         tridiag(colT, cE, capc, dto);
         for (let j = 0; j < nlat; j++) if (capc[j] < 1e29) T[j * nlon + i] = colT[j];
-        if (!salt) for (let j = 0; j < nlat - 1; j++) acc.HO[j] -= Hscale * cE[j] * (colT[j + 1] - colT[j]) * dto;
+        if (!salt) for (let j = 0; j < nlat - 1; j++) { const f = Hscale * cE[j] * (colT[j + 1] - colT[j]) * dto; acc.HO[j] -= f; acc.HOl[j] -= f; }
       }
       lyT.set(T);
       for (let j = 0; j < nlat; j++) { // east-west, explicit with a capped coefficient
@@ -1209,7 +1217,7 @@
         }
         for (let j = 1; j < nlat; j++) { // northward heat carried, for the transport diagnostics
           let q = 0; for (let l = 0; l < NO; l++) { const V = oFV[l], T = oTn[l]; for (let i = 0; i < nlon; i++) { const k = j * nlon + i, f = V[k]; if (f !== 0) q += f * (f > 0 ? T[k - nlon] : T[k]); } }
-          acc.HO[j - 1] += CW * q * dts;
+          acc.HO[j - 1] += CW * q * dts; acc.HOm[j - 1] += CW * q * dts;
         }
       }
       // with the deep-ocean fast-forward the layers differ in heat capacity and the exchange with the mixed layer no
@@ -1280,7 +1288,7 @@
             const fx = ue * (ue > 0 ? c : colTmp[o + ip]) - uw * (uw > 0 ? colTmp[o + im] : c);
             const fn = j < nlat - 1 ? vn * (vn > 0 ? c : colTmp[k + nlon]) : 0, fs = j > 0 ? vs * (vs > 0 ? colTmp[k - nlon] : c) : 0;
             E[k] -= s * (fx / dlam + (fn - fs) / dphi) * rd;
-            if (j > 0) acc.HO[j - 1] += fs * RE * dlam * s;
+            if (j > 0) { acc.HO[j - 1] += fs * RE * dlam * s; acc.HOa[j - 1] += fs * RE * dlam * s; }
           }
         }
       }
@@ -1293,7 +1301,7 @@
         n: 0, t: 0, Ta: F(), Ts: F(), ice: F(), P: F(), TsMin: F().fill(1e9), TsMax: F().fill(-1e9),
         zU0: new Float64Array(nlat), zU1: new Float64Array(nlat), zT0: new Float64Array(nlat), zT1: new Float64Array(nlat),
         zASR: new Float64Array(nlat), zOLR: new Float64Array(nlat), zSol: new Float64Array(nlat), zP: new Float64Array(nlat), zE: new Float64Array(nlat),
-        psi: new Float64Array(nlat - 1), HA: new Float64Array(nlat - 1), HO: new Float64Array(nlat - 1),
+        psi: new Float64Array(nlat - 1), HA: new Float64Array(nlat - 1), HO: new Float64Array(nlat - 1), HOd: new Float64Array(nlat - 1), HOl: new Float64Array(nlat - 1), HOm: new Float64Array(nlat - 1), HOa: new Float64Array(nlat - 1),
         xU: new Float64Array(NL * nlat), xT: new Float64Array(NL * nlat), xQ: new Float64Array(NL * nlat), xPsi: new Float64Array(NB * (nlat - 1)) // latitude-level sections
       };
     }
@@ -1471,6 +1479,7 @@
       d.xQ = Float32Array.from(acc.xQ, x => x / m * 1000); d.xPsi = Float32Array.from(acc.xPsi, x => x / m / 1e9);
       d.HA = Array.from(acc.HA, x => x / m / 1e15);
       d.HO = Array.from(acc.HO, x => x / Math.max(acc.t, 1) / 1e15);
+      for (const key of ['HOd', 'HOl', 'HOm', 'HOa']) d[key] = Array.from(acc[key], x => x / Math.max(acc.t, 1) / 1e15); // its parts: mixed-layer mixing, mixing in the layers below, deep currents, wind-driven currents
       d.HT = d.HA.map((x, j) => x + d.HO[j]);
       let gT = 0, gW = 0, gA = 0, gO = 0, gS = 0, gI = 0, gP = 0;
       for (let j = 0; j < nlat; j++) {
@@ -1675,7 +1684,7 @@
         kmix: Math.min(0.25, p.mixDepth * p.mixDepth * NL * NL * dt / (p.tauMix * 86400)), LC: LV / CP, dmin, dmax: dmin * p.invMax, rinv: Math.min(0.5, dt / (p.tauInv * 86400)),
         NSrc: Math.max(NS, 1), rc: Math.min(1, dt / (p.tauConv * 3600)), hc: dt / (CP * MASS), lapse: p.lapse * G / 9.81 * 1004 / CP, Hq: p.oroScale * 9.81 / G,
         pe: 1 - Math.exp(-dt / (2 * 86400)), sfcLapse: p.sfcLapse, gust: p.gust, chFac: RHO_A * p.Cd, swAtm: p.swAtm, lw0: p.lw0, lwK: p.lwK, geoFlux: p.geoFlux,
-        albLand: p.albLand, albIce: p.albIce, soilMax: p.soilMax, blRH: p.blRH, CT, CD, landK: p.landK, snowAlb: p.snowAlb, snowRamp: p.snowRamp, snowMax: p.snowMax, LFW: LF_W, Tf: p.Tf, Co, LF, iceRamp: p.iceRamp, kIce: p.kIce, radLow: p.radLow,
+        albLand: p.albLand, albIce: p.albIce, soilMax: p.soilMax, blRH: p.blRH, CT, CD, landK: p.landK, snowAlb: p.snowAlb, snowDeep: p.snowDeep, albSheet: p.albSheet, snowRamp: p.snowRamp, snowMax: p.snowMax, LFW: LF_W, Tf: p.Tf, Co, LF, iceRamp: p.iceRamp, kIce: p.kIce, radLow: p.radLow,
         ascentEff: p.ascentEff, dthMin: p.dthMin, MASS, PS, dt, PI0, PI1, PIM, LQ, tStrat: p.tStrat, dragTop: p.dragTop, dragFac: p.dragFac,
         co2v: Math.max(p.co2, 1e-6) * 280e-6, ch4v: Math.max(p.ch4ppm, 1e-4) * 1e-6, wRel: Math.min(1, p.radHours / 6), wSc: PS / NL / p.cldOmega, hk: G / (CP * PS / NL),
         cldStab: p.cldStab, cldLts: p.cldLts, cldLev, cldRH: p.cldRH, convDry: p.convDry, stratRH: p.stratRH, rhCrit: p.rhCrit, iceSat: p.iceSat, cldLow: p.cldLow, cldBack: p.cldBack, cldMax: p.cldMax, cldConv: p.cldConv, cldCap: p.cldCap, cldWater: p.cldWater, h2oScale: p.h2oScale,

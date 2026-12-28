@@ -527,9 +527,10 @@
       { radScheme: banded() ? 'banded' : 'simple', ch4ppm: Math.pow(2, +$('ch4').value), o3Scale: +$('o3').value, h2oScale: Math.pow(2, +$('h2o').value), aerType: $('aer').value, aerTau: +$('aerTau').value });
   }
   const GASES = { air: [1004, 287, 1], n2: [1040, 296.8, 1.05], co2: [844, 188.9, 2.6], h2: [14300, 4124, 0.23], he: [12000, 3600, 0.2] }; // cp, R (J/kg/K), Rayleigh scattering per molecule relative to air
+  let GP = {}; try { GP = JSON.parse(QS.get('gp') || '{}'); } catch (e) { } // ?gp={"name":value}: set model constants that have no control, for tuning runs
   function baseParams() {
     const gs = GASES[$('gas').value];
-    return { dayNight: $('dayNight').checked, cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocMoc: +$('ocMoc').value, ocSalt: +$('ocSalt').value, iceAccel: +$('iceAccel').value, vegDyn: +$('vegDyn').value, carbon: +$('carbon').value, carbEmit: +$('carbEmit').value, carbVolc: +$('carbVolc').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
+    return { ...GP, dayNight: $('dayNight').checked, cpAir: gs[0], rAir: gs[1], rayScale: gs[2], nlat: NLAT, nlon: NLON, nlev: NLEV, co2: Math.pow(2, +$('co2').value), S0: ClimateModel.DEFAULTS.S0 * +$('solar').value / 100, obliquity: +$('obl').value, oht: +$('oht').value, ocLayers: +$('ocLayers').value, ocAccel: +$('ocAccel').value, ocMoc: +$('ocMoc').value, ocSalt: +$('ocSalt').value, iceAccel: +$('iceAccel').value, vegDyn: +$('vegDyn').value, carbon: +$('carbon').value, carbEmit: +$('carbEmit').value, carbVolc: +$('carbVolc').value, ocDepth: +$('ocDepth').value, bathy: $('bathy').value, init: $('init').value,
       radius: 6.371e6 * +$('radius').value, gravity: 9.81 * +$('gravity').value, rotDays: rotDays(), locked: $('locked').checked, yearDays: yearDays(), ecc: +$('ecc').value, psurf: 1e5 * Math.pow(2, +$('psurf').value), geoFlux: +$('geo').value, peri: +$('peri').value, fixSeason: $('season').value === '' ? null : +$('season').value,
       oblAmp: +$('oblAmp').value, oblPeriodYr: +$('oblPer').value, rotEnd: $('rotRamp').checked && !$('locked').checked ? Math.pow(2, +$('rotEnd').value) * 0.99727 : null, rotRampYr: +$('rotYr').value,
       startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
@@ -678,7 +679,7 @@
     for (const r of ring) for (let k = 0; k < N; k++) { m.Ta[k] += r.Ta[k] / ring.length; m.P[k] += r.P[k] / ring.length; m.ice[k] += r.ice[k] / ring.length; }
     sc = ClimateScore.score(m, NLAT, NLON, geo); sc.months = ring.length;
   }
-  const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT'];
+  const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT', 'HOd', 'HOl', 'HOm', 'HOa'];
   function average() {
     if (!ring.length) { avg = null; sc = null; return; }
     avg = { lat: ring[0].lat, latE: ring[0].latE, n: ring.length, last: ring[ring.length - 1] };

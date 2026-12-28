@@ -242,7 +242,7 @@ fn qsat(T: f32, p: f32) -> f32 {
   if (land) {
     ts = SF[fTl + k];
     let fs = SF[fSn + k] / (SF[fSn + k] + snowRamp); fsn = fs; let a0 = min(ao + ST[sAlb + k], albIce);
-    alb = a0 + (albIce - a0) * fs * snowAlb;
+    let fd = min(1.0, SF[fSn + k] / snowDeep); alb = a0 + (albIce + (albSheet - albIce) * fd - a0) * fs * (snowAlb + (1.0 - snowAlb) * fd);
     let beta = min(1.0, SF[fW + k] / (0.75 * soilMax)) * (1.0 - fs) + fs; let gd = landK * (ts - SF[fTd + k]);
     let qs0 = qsat(ts + 273.15, PS); ev = ch * beta * max(0.0, qs0 - max(qq / qSR, 0.5 * blRH * qs0));
     fl = lw + lwc * (ts - ta);
