@@ -198,9 +198,9 @@
     }
     fg.putImageData(img, 0, 0);
   }
-  let coast = null;
+  let coast = null, geoRev = 0;
   function buildCoast() {
-    blkDirty = true;
+    blkDirty = true; geoRev++;
     coast = new Path2D(); const cw = SW / NLON, ch = SH / NLAT, L = k => geo[k] === 1;
     for (let j = 0; j < NLAT; j++) for (let i = 0; i < NLON; i++) {
       const k = j * NLON + i, y = SH - (j + 1) * ch, x = i * cw;
@@ -465,6 +465,23 @@
     }
   }
   const cellName = (k) => { const la = -90 + (Math.floor(k / NLON) + 0.5) * 180 / NLAT, lo = -180 + (k % NLON + 0.5) * 360 / NLON; return `${Math.abs(la).toFixed(1)}°${la >= 0 ? 'N' : 'S'} ${Math.abs(lo).toFixed(1)}°${lo >= 0 ? 'E' : 'W'}`; };
+  // tile view (tile.js): what it needs to know about one cell
+  const BIOME_N = ['', 'ice and snow', 'tundra', 'boreal forest', 'temperate forest', 'grassland', 'desert', 'savanna', 'rainforest'];
+  let tile = null;
+  function tileCell(k) {
+    if (!snap || !(k >= 0 && k < N)) return null; const s = snap, j = Math.floor(k / NLON), la = (-90 + (j + 0.5) * 180 / NLAT) * Math.PI / 180;
+    const km2 = 6371 * 6371 * (2 * Math.PI / NLON) * (Math.sin(la + Math.PI / NLAT / 2) - Math.sin(la - Math.PI / NLAT / 2)) * Math.pow(+$('radius').value, 2);
+    const land = geo[k] === 1, tree = s.tree ? s.tree[k] : null, grass = s.grass ? s.grass[k] : null, b = Math.round(s.biome[k]);
+    return { name: cellName(k), land, elev: land ? elev[k] : 0, Ts: s.Ts[k], Ta: s.Ta[k], precip: s.precip[k], cloud: s.cloud[k], u: s.ul[k], v: s.vl[k], ice: s.ice[k], snow: s.snow ? s.snow[k] : 0, soil: s.soil ? s.soil[k] : 0.3,
+      sheet: s.iceH ? s.iceH[k] : 0, tree, grass, biome: b, light: $('dayNight').checked ? Math.min(1, s.sol[k] / 500) : null,
+      cover: tree != null ? `trees ${(100 * tree).toFixed(0)}%, grass ${(100 * grass).toFixed(0)}%` : BIOME_N[b] || '', widthM: 6.371e6 * +$('radius').value * Math.PI / NLAT,
+      areaTxt: `${Math.round(km2 / 2.58999).toLocaleString()} square mile (${Math.round(km2).toLocaleString()} km²)` };
+  }
+  function openTile(k) {
+    if (!tile && typeof TileView !== 'undefined') tile = TileView.create($('view'), { get nlat() { return NLAT; }, get nlon() { return NLON; }, cell: tileCell, elev: () => elev, geo: () => geo, earth: () => presetKey === 'modern', rev: () => geoRev,
+      select: (kk) => { selK = kk; tsSel = kk === tsPin.k ? JSON.parse(JSON.stringify(tsPin)) : newTs(kk); sendCell(); drawCell(); } });
+    if (tile && snap) tile.open(k);
+  }
   function drawTs() {
     const c = $('tsC'); if (!c) return; const g = c.getContext('2d'), W = c.width, H = c.height, x0 = 46, x1 = W - 8, y0 = 8, y1 = H - 20;
     g.clearRect(0, 0, W, H); g.font = '11px system-ui, sans-serif'; g.textBaseline = 'middle';
@@ -493,6 +510,7 @@
     tsSel = selK >= 0 && selK === tsPin.k ? JSON.parse(JSON.stringify(tsPin)) : newTs(selK); sendCell(); drawCell();
   });
   const endDrag = () => { drag = null; if (geoDirty) { geoDirty = false; worker.postMessage({ cmd: 'geo', geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy }); ring = []; } };
+  cv.addEventListener('dblclick', (e) => { const ll = pick(e); if (!ll) return; const [j, i] = cellOf(ll); selK = j * NLON + i; tsSel = selK === tsPin.k ? JSON.parse(JSON.stringify(tsPin)) : newTs(selK); sendCell(); drawCell(); openTile(selK); });
   cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
   cv.addEventListener('wheel', (e) => { e.preventDefault(); const f = Math.exp(-e.deltaY * 0.0012); if (proj === 2 && gl) cam.zoom = Math.max(0.5, Math.min(80, cam.zoom * f)); else zoom = Math.max(0.6, Math.min(40, zoom * f)); }, { passive: false });
 
@@ -502,7 +520,7 @@
   }
   seg('brush', (v) => { brush = +v; cv.classList.toggle('paint', brush >= 0); });
   seg('vec', (v) => { vec = v; tg.clearRect(0, 0, SW, SH); });
-  seg('proj', (v) => { proj = +v; $('viewHint').textContent = proj === 2 ? 'Blocks: drag to move, Shift-drag or right-drag to turn and tilt, scroll to zoom, click a block to select it.' : 'Drag to turn, scroll to zoom (up to 40×), click a cell to select it.'; });
+  seg('proj', (v) => { proj = +v; $('viewHint').textContent = proj === 2 ? 'Blocks: drag to move, Shift-drag or right-drag to turn and tilt, scroll to zoom, click a block to select it.' : 'Drag to turn, scroll to zoom (up to 40×), click a cell to select it, double-click it for its tile view.'; });
   $('res').value = String(RES);
   $('lev').value = String(NLEV);
   $('compute').value = USE_GPU ? '1' : '0';
@@ -622,7 +640,7 @@
       else if (m.type === 'ready') { hw.compute = m.compute; hw.note = m.note || ''; $('status').textContent = m.note || ''; meanDays = m.meanDays; if (m.compute !== 'gpu') $('compute').value = '0'; }
       else if (m.type === 'unstable') { paused = true; $('play').textContent = 'Run'; $('status').textContent = 'The model became numerically unstable. Press Restart.'; }
       else if (m.type === 'snap') {
-        snap = m.snap; tsRecord(snap); const now = performance.now();
+        snap = m.snap; tsRecord(snap); if (tile) tile.update(); const now = performance.now();
         { // Hovmoller rows: band-averaged zonal anomaly of the chosen field
           const f = $('hovVar').value, latC = +$('hovLat').value, a = snap[f];
           if (a) {
@@ -956,7 +974,7 @@
   let dirty = true, frame = 0;
   function tick() {
     frame++; { const t = performance.now(); if (!hw.ft) hw.ft = t; hw.fn++; if (t - hw.ft > 2000) { hw.fps = hw.fn * 1000 / (t - hw.ft); hw.ft = t; hw.fn = 0; } }
-    if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); if (selK >= 0 && frame % 30 === 0 && !(document.activeElement && /^(cellClear|tr\w+|ts\w+)$/.test(document.activeElement.id))) drawCell(); }
+    if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); if (selK >= 0 && frame % 30 === 0 && !(document.activeElement && /^(cellClear|tr\w+|ts\w+|tileB)$/.test(document.activeElement.id))) drawCell(); }
     if (hovDirty && frame % 12 === 0) { hovDirty = false; drawHov(); }
     stepParticles(); compose(); present();
     requestAnimationFrame(tick);
@@ -981,8 +999,9 @@
         h += item(key === 'biome' ? BIOME[Math.round(x)][0] : `${Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 10 ? x.toFixed(1) : x.toFixed(2)} ${L.unit}`, name);
       }
     }
-    el.innerHTML = h + '</div><div class="tsbar"><b>Over time</b> <select id="tsVar">' + Object.entries(TSV).map(([key, v]) => `<option value="${key}">${v[0]} (${v[1]})</option>`).join('') + '</select> <span style="color:#f59e42">— this cell</span>' + (tsPin.k >= 0 && tsPin.k !== selK ? ` <span style="color:#4fc3f7">- - pinned ${cellName(tsPin.k)}</span>` : '') + ` <button id="tsPinB" title="Keep recording this cell, then select another one: the chart shows both, to compare them">${tsPin.k === selK ? 'Unpin' : 'Pin this cell to compare'}</button> <button id="tsCsvB">Download CSV</button></div>` + '<canvas id="tsC" width="700" height="150"></canvas><div id="prof" class="profbox"></div><p class="hint">Column under the cell, top of the air first. Air levels hold equal mass. In Blocks, "Layers" draws these as stacked blocks (colour: air -70 to 40 °C, ocean -2 to 30 °C).</p>'; $('cellClear').onclick = () => { selK = -1; sendCell(); drawCell(); };
+    el.innerHTML = h + '</div><div class="tsbar"><b>Over time</b> <select id="tsVar">' + Object.entries(TSV).map(([key, v]) => `<option value="${key}">${v[0]} (${v[1]})</option>`).join('') + '</select> <span style="color:#f59e42">— this cell</span>' + (tsPin.k >= 0 && tsPin.k !== selK ? ` <span style="color:#4fc3f7">- - pinned ${cellName(tsPin.k)}</span>` : '') + ` <button id="tsPinB" title="Keep recording this cell, then select another one: the chart shows both, to compare them">${tsPin.k === selK ? 'Unpin' : 'Pin this cell to compare'}</button> <button id="tsCsvB">Download CSV</button> <button id="tileB" title="This cell and its neighbours as a small 3D landscape: relief, trees, grass, snow, cloud and rain (double-clicking a cell does the same)">Open tile view</button></div>` + '<canvas id="tsC" width="700" height="150"></canvas><div id="prof" class="profbox"></div><p class="hint">Column under the cell, top of the air first. Air levels hold equal mass. In Blocks, "Layers" draws these as stacked blocks (colour: air -70 to 40 °C, ocean -2 to 30 °C).</p>'; $('cellClear').onclick = () => { selK = -1; sendCell(); drawCell(); };
     $('tsVar').value = tsVar; $('tsVar').onchange = () => { tsVar = $('tsVar').value; drawTs(); };
+    $('tileB').onclick = () => openTile(selK);
     $('tsPinB').onclick = () => { tsPin = tsPin.k === selK ? newTs(-1) : JSON.parse(JSON.stringify(tsSel)); drawCell(); };
     $('tsCsvB').onclick = () => {
       const keys = Object.keys(TSV), rows = ['cell,model_year,' + keys.map(k => `${TSV[k][0]} (${TSV[k][1]})`).join(',')];

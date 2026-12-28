@@ -87,6 +87,15 @@ simplified, resolution is coarse, and runs are short.
   are a few cm/s, so it needs model years to cross a basin. A steady source adds one
   puff a day. The tracer changes nothing in the model, is moved on the CPU (also in GPU runs) with a
   simple upwind scheme that smears it, and is not kept by Save run.
+- **Tile view** (`tile.js`): double-click a cell, or "Open tile view" in the cell panel, to see it
+  and its eight neighbours as a small blocky landscape, 20 x 20 columns per cell. On Modern Earth
+  the relief is the 1-degree elevation data (coast at 0.5 degrees) with generated ridges on top; on
+  every other world the relief inside a cell is generated from the cell heights. Trees, grass, bare
+  ground, snow and ice are scattered in the proportions the model holds for the cell (tree and grass
+  cover if plants are grown, otherwise the vegetation zone), trees thin out and snow appears up the
+  slopes, and cloud blocks, rain or snow and wind streaks follow the cell's current values. Click a
+  neighbour or use the arrow keys to walk. The climate is still one value per cell: this is a
+  picture of the cell, not a finer simulation.
 - **A cell over time**: the cell panel charts the selected cell's history (air or surface
   temperature, rain, wind, cloud, humidity, pressure, sea ice, snow) from the moment it is selected.
   "Pin this cell to compare" keeps recording it while another cell is selected, and the chart shows
