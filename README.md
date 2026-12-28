@@ -87,6 +87,12 @@ simplified, resolution is coarse, and runs are short.
   are a few cm/s, so it needs model years to cross a basin. A steady source adds one
   puff a day. The tracer changes nothing in the model, is moved on the CPU (also in GPU runs) with a
   simple upwind scheme that smears it, and is not kept by Save run.
+- **Heat transport**: the map layer "Net radiation at the top of the atmosphere" shows, cell by
+  cell, sunlight absorbed minus heat radiated to space, averaged over the run so far (up to a
+  year). Where it is positive the column gains heat that winds and currents must carry away. The
+  heat-transport chart adds a dashed line: that net radiation summed from the south pole to each
+  latitude, which is the northward transport the radiation budget needs. It matches the model's
+  total transport (atmosphere plus ocean) only when the climate is steady.
 - **Tile view** (`tile.js`): double-click a cell, or "Open tile view" in the cell panel, to see it
   and its eight neighbours as a small blocky landscape, 20 x 20 columns per cell. On Modern Earth
   the relief is the 1-degree elevation data (coast at 0.5 degrees) with generated ridges on top; on

@@ -1555,7 +1555,7 @@
         nstep++; time += dt; acc.t += dt;
       }
     }
-    const zedM = F(); let zedT = -1;
+    const zedM = F(), netM = F(); let zedT = -1, netT = 0;
     function snapshot() {
       const f32 = a => Float32Array.from(a);
       const c = (U, V) => { // winds at cell centres
@@ -1580,6 +1580,9 @@
       // waves: mid-level height with its zonal mean removed (and a running mean of it, which keeps the stationary part),
       // and the mid-level vertical motion
       const zed = new Float32Array(n), om = new Float32Array(n), Pa = phi[LH], Pb = phi[LH + 1], Wm = W[LH];
+      const dtz = zedT < 0 ? 0 : Math.max(0, time - zedT); netT = Math.min(netT + dtz, 365 * 86400); // net radiation: mean over the run so far, up to a year
+      const wn = zedT < 0 ? 1 : dtz / Math.max(netT, 1);
+      for (let k = 0; k < n; k++) netM[k] += wn * (asrF[k] - olrF[k] - netM[k]);
       const wgt = zedT < 0 ? 1 : 1 - Math.exp(-Math.max(0, time - zedT) / (10 * 86400)); zedT = time;
       for (let j = 0; j < nlat; j++) {
         const o = j * nlon; let m = 0;
@@ -1606,7 +1609,7 @@
       return {
         eke, vT, eady, ue, ve, ocUp: f32(ocUp), ud: MOC ? f32(oUd) : null, vd: MOC ? f32(oVd) : null,
         biome: Float32Array.from(biome), alb: f32(albShow),
-        zed, zedM: f32(zedM), om,
+        zed, zedM: f32(zedM), netM: f32(netM), om,
         time, year: time / yearSec, bad, orb: Object.assign({}, orb), global: { Ta: gT / gW, ice: gI / gW, imbalance: gImb / gW },
         Ts: f32(Ts), Ta: f32(TaC), ul, vl, uu, vu, uc, vc, ice, z, psa, sol: f32(sol2), t500, precip: pr, q: Float32Array.from(q, x => x * 1000),
         to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, depth: f32(depth), sss: OCN ? f32(Ss) : null, ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(), gasF, fix: { rate: fix.rate, leak: fix.leak },

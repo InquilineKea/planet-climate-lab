@@ -93,6 +93,7 @@
     ps: { name: 'PSL · Surface pressure anomaly', unit: 'hPa', min: -30, max: 30, cm: 'div', get: s => s.psa },
     zed: { name: 'Z500 eddy · Mid-level height minus its zonal mean (waves)', unit: 'm', min: -200, max: 200, cm: 'div', get: s => s.zed },
     zedM: { name: 'Z500 eddy, 10-day mean · Standing waves (mountains, coasts)', unit: 'm', min: -150, max: 150, cm: 'div', get: s => s.zedM },
+    net: { name: 'Net radiation at the top of the atmosphere, mean of up to a year (+ gains heat, which winds and currents carry away)', unit: 'W/m²', min: -120, max: 120, cm: 'div', get: s => s.netM },
     om: { name: 'OMEGA500 · Mid-level vertical motion (blue = rising)', unit: 'hPa/day', min: -300, max: 300, cm: 'div', get: s => s.om },
     eke: { name: 'EKE250 · Storm tracks: jet-level eddy kinetic energy', unit: 'm²/s²', min: 0, max: 400, cm: 'speed', get: s => s.eke },
     vT: { name: "v'T' · Heat carried poleward by the waves (near surface)", unit: 'K m/s', min: -60, max: 60, cm: 'div', get: s => s.vT },
@@ -864,7 +865,15 @@
     chart('cU', { series: a ? [...rz('zU0'), z('zU0', C1), z('zU1', C2)] : [], zero: true, minSpan: 10 });
     chart('cPsi', { series: a ? [...rz('psi'), ze('psi', C0)] : [], zero: true, minSpan: 20 });
     chart('cP', { series: a ? [...rz('zP'), z('zP', C1), z('zE', C2)] : [], zero: true, minSpan: 2 });
-    chart('cH', { series: a ? [...rz('HT'), ze('HT', C0), ze('HA', C1), ze('HO', C2)] : [], marks: e.H, zero: true, minSpan: 2 });
+    // the transport the radiation budget requires: net radiation summed from the south pole to each latitude
+    let imp = [];
+    if (a && a.zASR) {
+      const re = 6.371e6 * +$('radius').value, ar = a.lat.map((l) => 2 * Math.PI * re * re * (Math.sin((l + 90 / NLAT) * Math.PI / 180) - Math.sin((l - 90 / NLAT) * Math.PI / 180)));
+      let tot = 0, at = 0; a.lat.forEach((l, j) => { tot += (a.zASR[j] - a.zOLR[j]) * ar[j]; at += ar[j]; });
+      const y = []; let c = 0; for (let j = 0; j < a.latE.length; j++) { c += (a.zASR[j] - a.zOLR[j] - tot / at) * ar[j]; y.push(c / 1e15); }
+      imp = [{ x: a.latE, y, c: '#7be07b', dash: true }];
+    }
+    chart('cH', { series: a ? [...rz('HT'), ...imp, ze('HT', C0), ze('HA', C1), ze('HO', C2)] : [], marks: e.H, zero: true, minSpan: 2 });
     drawSeasons();
     const hx = hist.map(h => h.t);
     chart('cS', { series: [{ x: hx, y: hist.map(h => h.Ta), c: C1 }, { x: hx, y: hist.map(h => h.ice), c: C2 }], x0: hx[0] || 0, x1: hx[hx.length - 1] || 1, minSpan: 5 });

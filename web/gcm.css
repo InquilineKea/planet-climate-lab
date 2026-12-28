@@ -15,7 +15,7 @@ h2 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(-
 h2:first-child, .row h2 { margin-top:0; }
 h3 { font-size:12px; margin:0 0 3px; font-weight:600; }
 h3 i { font-style:normal; font-weight:400; margin-left:6px; }
-.k0 { color:#dfe7f1; } .k1 { color:#ff9f43; } .k2 { color:#4cc3ff; }
+.k0 { color:#dfe7f1; } .k1 { color:#ff9f43; } .k2 { color:#4cc3ff; } .k3 { color:#7be07b; }
 label { display:grid; grid-template-columns:1fr auto; gap:2px 8px; margin:7px 0; }
 label input[type=range], label select { grid-column:1 / -1; width:100%; }
 label output { color:var(--mute); font-variant-numeric:tabular-nums; }
