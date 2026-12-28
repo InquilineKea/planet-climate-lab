@@ -184,7 +184,7 @@
     const NU = p.nu * Math.pow(RE / RE_EARTH, 2) * Math.min(1, 36 / p.nlat);
     const nlat = p.nlat, nlon = p.nlon, n = nlat * nlon, nv = (nlat + 1) * nlon;
     const dphi = Math.PI / nlat, dlam = 2 * Math.PI / nlon;
-    const dt = 86400 / Math.ceil(86400 / Math.min(p.dtAtm * (CLASSIC ? 1 : p.dtLevFac) * Math.min(1, 36 / nlat) * Math.min(1, RE / RE_EARTH) * Math.min(1, Math.sqrt(PS / 1e5)) / Math.max(1, GASC), 0.25 / (2 * OMFAST)));
+    const dt = 86400 / Math.ceil(86400 / Math.min(p.dtAtm * (CLASSIC ? 1 : p.dtLevFac) * Math.min(1, 36 / nlat) * Math.min(1, RE / RE_EARTH) * Math.min(1, Math.max(0.3, Math.sqrt(PS / 1e5))) / Math.max(1, GASC), 0.25 / (2 * OMFAST)));
     const lat = new Float64Array(nlat), cosc = new Float64Array(nlat), sinc = new Float64Array(nlat);
     const late = new Float64Array(nlat + 1), cose = new Float64Array(nlat + 1), fe = new Float64Array(nlat + 1), fc = new Float64Array(nlat);
     for (let j = 0; j < nlat; j++) { lat[j] = -Math.PI / 2 + (j + 0.5) * dphi; cosc[j] = Math.cos(lat[j]); sinc[j] = Math.sin(lat[j]); fc[j] = 2 * OMEGA * sinc[j]; }

@@ -60,7 +60,7 @@
     <label>Tilt cycle: period (planet years) <output id="oblPerO"></output><input type="range" id="oblPer" min="1" max="100" step="1" value="10"></label>
     <label>Year length <output id="yearO"></output><input type="range" id="year" min="1" max="10" step="0.001" value="8.512"></label>
     <label>Orbital eccentricity <output id="eccO"></output><input type="range" id="ecc" min="0" max="0.6" step="0.01" value="0"></label>
-    <label>Surface pressure (bar) <output id="psurfO"></output><input type="range" id="psurf" min="-2" max="3" step="0.001" value="0"></label>
+    <label>Surface pressure (bar) <output id="psurfO"></output><input type="range" id="psurf" min="-8" max="3" step="0.001" value="0"></label>
     <label>Closest approach to star (° after N spring equinox) <output id="periO"></output><input type="range" id="peri" min="0" max="360" step="1" value="283"></label>
     <label>Internal heat flow (W/m²) <output id="geoO"></output><input type="range" id="geo" min="0" max="2" step="0.01" value="0"></label>
     <p class="hint">Changing the planet restarts the model.</p>
@@ -78,7 +78,7 @@
     <label>Aerosol optical depth (green light) <output id="aerTauO"></output><input type="range" id="aerTau" min="0" max="2" step="0.01" value="0.1"></label>
     </div>
     <label title="The star's colour. Redder stars put more of their light in the near-infrared, where ice and snow are darker, air scatters less and water vapour absorbs more. The amount of light is set separately by Stellar flux. Changing it restarts the run">Star type
-      <select id="star"><option value="6890">F2 · 6890 K (bluer, hotter)</option><option value="6540">F5 · 6540 K</option><option value="5860">G1 · 5860 K</option><option value="5772" selected>G2 · 5772 K (the Sun)</option><option value="5480">G8 · 5480 K</option><option value="5170">K1 · 5170 K</option><option value="4830">K3 · 4830 K</option><option value="4440">K5 · 4440 K</option><option value="3850">M0 · 3850 K</option><option value="3560">M2 · 3560 K (red dwarf)</option><option value="3060">M5 · 3060 K</option></select></label>
+      <select id="star"><option value="6890">F2 · 6890 K (bluer, hotter)</option><option value="6540">F5 · 6540 K</option><option value="5860">G1 · 5860 K</option><option value="5772" selected>G2 · 5772 K (the Sun)</option><option value="5480">G8 · 5480 K</option><option value="5170">K1 · 5170 K</option><option value="4830">K3 · 4830 K</option><option value="4440">K5 · 4440 K</option><option value="3850">M0 · 3850 K</option><option value="3560">M2 · 3560 K (red dwarf)</option><option value="3060">M5 · 3060 K</option><option value="2570">M8 · 2570 K (TRAPPIST-1)</option></select></label>
     <p class="hint" id="starNote"></p>
     <label class="chk" title="Vegetation zones are diagnosed from each land cell's running climate. With this on, their albedo (dark forest, bright desert) feeds back on the climate. Changing it restarts the run"><input type="checkbox" id="veg" checked> Biome albedo feedback</label>
     <label title="The gas that makes up most of the atmosphere. It sets the heat capacity and gas constant (lapse rate, scale height, wave speeds) and the Rayleigh scattering. Its own greenhouse absorption is not included: set CO₂ with the CO₂ slider.">Background gas

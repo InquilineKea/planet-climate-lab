@@ -93,6 +93,12 @@ simplified, resolution is coarse, and runs are short.
   heat-transport chart adds a dashed line: that net radiation summed from the south pole to each
   latitude, which is the northward transport the radiation budget needs. It matches the model's
   total transport (atmosphere plus ocean) only when the climate is steady.
+- **Mars, Titan and TRAPPIST-1 d, e, f, g presets.** Mars: 0.006 bar of CO₂, all land, its real size,
+  gravity, day, year, orbit and tilt, on generated terrain; no dust, no CO₂ ice caps. Titan: its
+  size, gravity, 16-day rotation, 1.5 bar and 1.1% of Earth's sunlight, with none of its methane
+  weather, haze or greenhouse, and a year capped at 1,024 days. The TRAPPIST-1 planets are tidally
+  locked ocean worlds under a 2,570 K star with assumed air. Surface pressure now goes down to
+  0.004 bar, and temperature maps refit their colour scale on worlds far outside −40 to 40 °C.
 - **Cloud radiative effect** (Banded radiation only): three map layers (on sunlight, on outgoing
   heat, net) and a stats tile with the global means. At each picture one column in 24 is run again
   without its clouds and compared with the model's last radiation call, and each cell keeps the

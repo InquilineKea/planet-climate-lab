@@ -58,7 +58,7 @@
   const TR = ClimateTerrain;
   for (const [k, v] of Object.entries(TR.WORLDS)) presets[k] = { name: v.name, desc: v.desc, group: v.group || 'Exoplanets', world: v };
   const sel = $('preset');
-  for (const grp of ['Idealized', 'Earth through time', 'Wave experiments', 'Exoplanets']) {
+  for (const grp of ['Idealized', 'Earth through time', 'Wave experiments', 'Solar System', 'Exoplanets']) {
     const og = document.createElement('optgroup'); og.label = grp;
     for (const [k, v] of Object.entries(presets)) if (v.group === grp) { const o = document.createElement('option'); o.value = k; o.textContent = v.name; og.appendChild(o); }
     sel.appendChild(og);
@@ -133,10 +133,20 @@
   let layer = 'Ts', vec = 'low', proj = 0;
   laySel.onchange = () => { layer = laySel.value; drawLegend(); };
   // the layer as drawn: the field itself, or its difference from the held reference run
+  // Worlds far colder or hotter than the fixed temperature scale (Mars, Titan, a starless planet): fit the scale to the data
+  function farScale(L, a) {
+    if (!a || L.cm !== 'thermal' || L.unit !== '°C') return L;
+    if (snap._fk !== layer) {
+      let lo = 1e9, hi = -1e9, m = 0; for (let k = 0; k < a.length; k++) { const v = a[k]; m += v; if (v < lo) lo = v; if (v > hi) hi = v; } m /= a.length;
+      snap._fk = layer; snap._f = null;
+      if (m < L.min + 10 || m > L.max - 10) { const st = hi - lo > 40 ? 10 : hi - lo > 16 ? 5 : 1; let mn = Math.floor(lo / st) * st, mx = Math.ceil(hi / st) * st; if (mx - mn < 8) { mn -= 4; mx += 4; } snap._f = Object.assign({}, L, { min: mn, max: mx }); }
+    }
+    return snap._f || L;
+  }
   let ref = null;
   function effLayer() {
     const L = LAYERS[layer], a = snap ? L.get(snap) : null;
-    if (!ref || !$('cmpDiff').checked || !a || layer === 'biome' || layer === 'geo') return { L, a };
+    if (!ref || !$('cmpDiff').checked || !a || layer === 'biome' || layer === 'geo') return { L: farScale(L, a), a };
     const b = LAYERS[layer].get(ref.snap); if (!b || b.length !== a.length) return { L, a };
     if (snap._dk !== layer) { snap._dk = layer; snap._d = Float32Array.from(a, (x, k) => x - b[k]); }
     const h = (L.max - L.min) / 4; return { L: Object.assign({}, L, { min: -h, max: h, cm: 'div' }), a: snap._d };
@@ -152,8 +162,10 @@
     }
     LUT[k] = l;
   }
+  let legSig = '';
   function drawLegend() {
     const c = $('legend'), g = c.getContext('2d'), L = effLayer().L, l = LUT[L.cm], w = c.width;
+    legSig = L.min + ',' + L.max;
     g.clearRect(0, 0, w, c.height);
     if (layer === 'geo') return;
     if (layer === 'biome') { // named swatches instead of a scale
@@ -177,6 +189,7 @@
   for (let y = 0; y < TH; y++) { const f = (1 - (y + 0.5) / TH) * NLAT - 0.5, j = Math.floor(f); yj0[y] = Math.max(0, j); yj1[y] = Math.min(NLAT - 1, j + 1); yf[y] = f - j; }
   function renderField() {
     const EL = effLayer(), L = EL.L, a = EL.a, l = LUT[L.cm], d = img.data, sc = 255 / (L.max - L.min), cells = $('cells').checked;
+    if (L.min + ',' + L.max !== legSig) drawLegend();
     const ice = snap && $('showIce').checked ? snap.ice : null, cl = snap && $('showCloud').checked ? snap.cloud : null, ts = snap ? snap.Ts : null;
     for (let y = 0; y < TH; y++) {
       const rn = Math.min(NLAT - 1, Math.floor((1 - (y + 0.5) / TH) * NLAT)) * NLON, r0 = cells ? rn : yj0[y] * NLON, r1 = cells ? rn : yj1[y] * NLON, fy = yf[y];
@@ -560,7 +573,7 @@
   }
   const dur = (d) => d < 2 ? (d * 24).toFixed(1) + ' h' : d < 1000 ? d.toFixed(d < 20 ? 1 : 0) + ' d' : (d / 365).toFixed(1) + ' yr';
   Object.assign(fmt, { radius: (v) => (+v).toFixed(2), gravity: (v) => (+v).toFixed(2), rot: () => $('locked').checked ? 'locked' : dur(rotDays()), year: () => dur(yearDays()),
-    ecc: (v) => (+v).toFixed(2), psurf: (v) => Math.pow(2, +v).toFixed(2), land: (v) => v + '%', geo: (v) => (+v).toFixed(2), peri: (v) => v + '°' });
+    ecc: (v) => (+v).toFixed(2), psurf: (v) => Math.pow(2, +v).toFixed(+v < -3 ? 3 : 2), land: (v) => v + '%', geo: (v) => (+v).toFixed(2), peri: (v) => v + '°' });
   let coldStart = null;
   $('init').addEventListener('change', () => { coldStart = null; });
   $('season').onchange = () => { if (worker) worker.postMessage({ cmd: 'params', params: { fixSeason: params().fixSeason } }); };
