@@ -71,6 +71,12 @@ simplified, resolution is coarse, and runs are short.
   are exchanged with the ground, so the energy budget still closes. Limits: one snow layer with no
   ageing, insulation or drifting; snow deeper than 3,000 kg/m2 is discarded unless ice sheets are on;
   no snow on sea ice; rain or snow is decided by the surface air temperature alone.
+- **Explore the grid**: scroll zooms the globe and the map up to 40x (the map also pans north-south).
+  "Blocks" shows every grid cell as a box raised by its terrain height and coloured by the chosen
+  layer, with the wind streaks and coasts on top: drag moves, Shift-drag or right-drag turns and
+  tilts, scroll zooms. A click on any view selects a cell: it is outlined, and a panel lists its
+  position, area, height or depth, winds, and the value of every layer that has data there. Block
+  heights show land elevation only; the sea is flat and the air's levels are not drawn.
 - **Save, share, compare** (left panel): "Copy settings link" gives an address that reopens every
   control as it is (a fresh run; a hand-painted map is not in it). "Save run" downloads the settings,
   the map and the model state as one JSON file and "Load run" continues it on the same grid and level

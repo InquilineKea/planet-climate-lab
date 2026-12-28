@@ -198,6 +198,7 @@
   }
   let coast = null;
   function buildCoast() {
+    blkDirty = true;
     coast = new Path2D(); const cw = SW / NLON, ch = SH / NLAT, L = k => geo[k] === 1;
     for (let j = 0; j < NLAT; j++) for (let i = 0; i < NLON; i++) {
       const k = j * NLON + i, y = SH - (j + 1) * ch, x = i * cw;
@@ -238,22 +239,25 @@
     for (let k = 0; k < N; k++) if (geo[k] === 2) xg.fillRect((k % NLON) * cw + cw * 0.3, SH - (Math.floor(k / NLON) + 1) * ch, cw * 0.4, ch);
     xg.drawImage(trail, 0, 0);
     xg.strokeStyle = 'rgba(10,14,20,0.9)'; xg.lineWidth = 2; xg.stroke(coast);
+    if (selK >= 0) { const x = (selK % NLON) * cw, y = SH - (Math.floor(selK / NLON) + 1) * ch, w = Math.max(1.5, Math.min(2.5, cw / 6));
+      xg.lineWidth = w; xg.strokeStyle = '#000'; xg.strokeRect(x - w / 2, y - w / 2, cw + w, ch + w); xg.strokeStyle = '#fff'; xg.strokeRect(x + w / 2, y + w / 2, cw - w, ch - w); }
   }
 
   // ---- WebGL view --------------------------------------------------------------------------
   const cv = $('gl'); let lon0 = -30 * DEG, lat0 = 20 * DEG, zoom = 1;
   const gl = cv.getContext('webgl', { preserveDrawingBuffer: true, antialias: true });
-  let prog, uni = {};
+  let prog, uni = {}, progB, uniB = {}, blkBuf, blkN = 0, blkDirty = true, locA, locB, quadBuf, quadLoc, mapY = 0;
+  const cam = { x: 0, z: 0, yaw: 0.3, pitch: 0.8, zoom: 1.3 }; // blocks view: looked-at point, turn, tilt, zoom
   if (gl) {
     const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(o)); return o; };
     prog = gl.createProgram();
     gl.attachShader(prog, sh(gl.VERTEX_SHADER, 'attribute vec2 a; varying vec2 p; void main(){ p=a; gl_Position=vec4(a,0.,1.); }'));
-    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `precision highp float; varying vec2 p; uniform sampler2D t; uniform vec2 rot; uniform float zoom, aspect; uniform int mode;
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `precision highp float; varying vec2 p; uniform sampler2D t; uniform vec2 rot; uniform float zoom, aspect, mapy; uniform int mode;
       const float PI=3.14159265;
       void main(){
         vec2 s = vec2(p.x*aspect, p.y)/zoom;
         if (mode==1) {
-          vec2 m = vec2(p.x, p.y*2./aspect*1.0)/zoom; m.y = p.y/ (aspect/2.) / zoom;
+          vec2 m = vec2(p.x, p.y*2./aspect*1.0)/zoom; m.y = p.y/ (aspect/2.) / zoom + mapy;
           if (abs(m.x)>1. || abs(m.y)>1.) { gl_FragColor=vec4(0.012,0.024,0.04,1.); return; }
           float u = fract(m.x*0.5+0.5+rot.x/(2.*PI));
           gl_FragColor = texture2D(t, vec2(u, 0.5-m.y*0.5)); return;
@@ -276,21 +280,69 @@
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    for (const k of ['rot', 'zoom', 'aspect', 'mode']) uni[k] = gl.getUniformLocation(prog, k);
+    for (const k of ['rot', 'zoom', 'aspect', 'mode', 'mapy']) uni[k] = gl.getUniformLocation(prog, k);
+    quadBuf = buf; quadLoc = loc;
+    // blocks view: every grid cell as a box raised by its terrain, coloured from the same texture as the globe
+    progB = gl.createProgram();
+    gl.attachShader(progB, sh(gl.VERTEX_SHADER, `attribute vec3 a; attribute vec3 b; varying vec2 uv; varying float sd; uniform vec4 cam; uniform vec3 view;
+      void main(){ vec3 q = a - vec3(cam.x, 0., cam.y); float cy=cos(cam.z), sy=sin(cam.z), cp=cos(cam.w), sp=sin(cam.w);
+        float x = q.x*cy - q.z*sy, z = q.x*sy + q.z*cy; float s = view.x*0.9;
+        gl_Position = vec4(x*s/view.y, (q.y*cp - z*sp)*s, -(q.y*sp + z*cp)*0.3, 1.); uv = b.xy; sd = b.z; }`));
+    gl.attachShader(progB, sh(gl.FRAGMENT_SHADER, 'precision mediump float; varying vec2 uv; varying float sd; uniform sampler2D t; void main(){ gl_FragColor = vec4(texture2D(t, uv).rgb*sd, 1.); }'));
+    gl.linkProgram(progB); blkBuf = gl.createBuffer();
+    for (const k of ['cam', 'view']) uniB[k] = gl.getUniformLocation(progB, k);
+    locA = gl.getAttribLocation(progB, 'a'); locB = gl.getAttribLocation(progB, 'b');
+  }
+  const BASE = -0.03, blkH = (k) => geo[k] === 1 ? 0.012 + Math.min(9000, elev[k]) / 9000 * 0.22 : 0;
+  function buildBlocks() {
+    blkDirty = false; const v = [], dx = 2 / NLON, dz = 1 / NLAT;
+    const quad = (p, u0, v0, u1, v1, s) => { const uu = [u0, u1, u1, u0], vv = [v0, v0, v1, v1]; for (const c of [0, 1, 2, 0, 2, 3]) v.push(p[c * 3], p[c * 3 + 1], p[c * 3 + 2], uu[c], vv[c], s); };
+    for (let j = 0; j < NLAT; j++) for (let i = 0; i < NLON; i++) {
+      const k = j * NLON + i, h = blkH(k), x0 = -1 + i * dx, x1 = x0 + dx, z0 = 0.5 - j * dz, z1 = z0 - dz; // z0: southern edge (nearer the viewer)
+      const u0 = i / NLON, u1 = (i + 1) / NLON, v0 = 1 - j / NLAT, v1 = 1 - (j + 1) / NLAT, uc = (u0 + u1) / 2, vc = (v0 + v1) / 2;
+      quad([x0, h, z0, x1, h, z0, x1, h, z1, x0, h, z1], u0, v0, u1, v1, 1);
+      const side = (nk, p, s) => { const hn = nk < 0 ? BASE : blkH(nk); if (hn < h) { p[1] = p[4] = h; p[7] = p[10] = hn; quad(p, uc, vc, uc, vc, s); } };
+      side(j > 0 ? k - NLON : -1, [x0, 0, z0, x1, 0, z0, x1, 0, z0, x0, 0, z0], 0.78);
+      side(j < NLAT - 1 ? k + NLON : -1, [x1, 0, z1, x0, 0, z1, x0, 0, z1, x1, 0, z1], 0.55);
+      side(i > 0 ? k - 1 : -1, [x0, 0, z1, x0, 0, z0, x0, 0, z0, x0, 0, z1], 0.64);
+      side(i < NLON - 1 ? k + 1 : -1, [x1, 0, z0, x1, 0, z1, x1, 0, z1, x1, 0, z0], 0.7);
+    }
+    blkN = v.length / 6; gl.bindBuffer(gl.ARRAY_BUFFER, blkBuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
   }
   const g2 = gl ? null : cv.getContext('2d');
   function present() {
     if (!gl) { g2.fillStyle = '#03060a'; g2.fillRect(0, 0, cv.width, cv.height); g2.drawImage(tex, 0, (cv.height - cv.width / 2) / 2, cv.width, cv.width / 2); return; }
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tex);
-    gl.uniform2f(uni.rot, lon0, lat0); gl.uniform1f(uni.zoom, zoom); gl.uniform1f(uni.aspect, cv.width / cv.height); gl.uniform1i(uni.mode, proj);
-    gl.viewport(0, 0, cv.width, cv.height); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    const near = $('cells').checked ? gl.NEAREST : gl.LINEAR; gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, proj === 2 ? near : gl.LINEAR);
+    gl.viewport(0, 0, cv.width, cv.height);
+    if (proj === 2) {
+      if (blkDirty) buildBlocks();
+      gl.useProgram(progB); gl.enable(gl.DEPTH_TEST); gl.clearColor(0.012, 0.024, 0.04, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.bindBuffer(gl.ARRAY_BUFFER, blkBuf); gl.enableVertexAttribArray(locA); gl.enableVertexAttribArray(locB);
+      gl.vertexAttribPointer(locA, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(locB, 3, gl.FLOAT, false, 24, 12);
+      gl.uniform4f(uniB.cam, cam.x, cam.z, cam.yaw, cam.pitch); gl.uniform3f(uniB.view, cam.zoom, cv.width / cv.height, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, blkN); gl.disable(gl.DEPTH_TEST); return;
+    }
+    gl.useProgram(prog); gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.enableVertexAttribArray(quadLoc); gl.vertexAttribPointer(quadLoc, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform2f(uni.rot, lon0, lat0); gl.uniform1f(uni.zoom, zoom); gl.uniform1f(uni.aspect, cv.width / cv.height); gl.uniform1i(uni.mode, proj); gl.uniform1f(uni.mapy, mapY);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
   // screen -> [lat, lon] in degrees, or null
   function pick(ev) {
     const r = cv.getBoundingClientRect(), asp = cv.width / cv.height;
     const x = ((ev.clientX - r.left) / r.width * 2 - 1), y = -((ev.clientY - r.top) / r.height * 2 - 1);
+    if (proj === 2 && gl) { // blocks: walk the line of sight from the viewer until it enters a block
+      const s = cam.zoom * 0.9, xs = x * asp / s, ys = y / s, cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch), st = 0.2 / NLAT;
+      for (let d = 2.5; d > -2.5; d -= st) {
+        const yy = ys * cp + d * sp, zr = -ys * sp + d * cp, wx = xs * cy + zr * sy + cam.x, wz = -xs * sy + zr * cy + cam.z;
+        if (wx < -1 || wx >= 1 || wz > 0.5 || wz <= -0.5 || yy < BASE) continue;
+        const i = Math.floor((wx + 1) / 2 * NLON), j = Math.min(NLAT - 1, Math.floor((0.5 - wz) * NLAT));
+        if (yy <= blkH(j * NLON + i)) return [-90 + (j + 0.5) * 180 / NLAT, -180 + (i + 0.5) * 360 / NLON];
+      }
+      return null;
+    }
     if (proj === 1 || !gl) {
-      const mx = x / (gl ? zoom : 1), my = y / (asp / 2) / (gl ? zoom : 1);
+      const mx = x / (gl ? zoom : 1), my = y / (asp / 2) / (gl ? zoom : 1) + (gl ? mapY : 0);
       if (Math.abs(mx) > 1 || Math.abs(my) > 1) return null;
       let lon = mx * 180 + (gl ? lon0 / DEG : 0); lon = ((lon + 180) % 360 + 360) % 360 - 180;
       return [my * 90, lon];
@@ -321,11 +373,23 @@
     }
     if (ch) { geoDirty = true; presetKey = 'custom'; custom.hidden = false; sel.value = 'custom'; $('presetDesc').textContent = 'Hand-painted geography.'; buildCoast(); emNote(); drawCharts(); }
   }
-  cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY }; if (brush >= 0) paint(e); });
+  cv.addEventListener('contextmenu', (e) => e.preventDefault());
+  cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, turn: e.shiftKey || e.button === 2 }; if (brush >= 0) paint(e); });
   cv.addEventListener('pointermove', (e) => {
     if (drag) {
       if (brush >= 0) paint(e);
-      else { const r = cv.getBoundingClientRect(), s = 2.2 / r.height / zoom; lon0 -= (e.clientX - drag.x) * s; lat0 = Math.max(-89 * DEG, Math.min(89 * DEG, lat0 + (e.clientY - drag.y) * s)); drag = { x: e.clientX, y: e.clientY }; }
+      else {
+        const r = cv.getBoundingClientRect(), dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (proj === 2 && gl) {
+          if (drag.turn) { cam.yaw -= dx * 0.006; cam.pitch = Math.max(0.2, Math.min(1.5, cam.pitch + dy * 0.006)); }
+          else { // slide the ground under the pointer
+            const s = cam.zoom * 0.9, ax = dx * 2 / r.height / s, az = dy * 2 / r.height / s / Math.sin(cam.pitch), cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+            cam.x = Math.max(-1, Math.min(1, cam.x - (ax * cy + az * sy))); cam.z = Math.max(-0.5, Math.min(0.5, cam.z - (-ax * sy + az * cy)));
+          }
+        } else if (proj === 1 && gl) { lon0 -= dx * 2 / r.width / zoom * Math.PI; mapY = Math.max(-1, Math.min(1, mapY + dy * 2 / r.height / (cv.width / cv.height / 2) / zoom)); }
+        else { const s = 2.2 / r.height / zoom; lon0 -= dx * s; lat0 = Math.max(-89 * DEG, Math.min(89 * DEG, lat0 + dy * s)); }
+        drag.x = e.clientX; drag.y = e.clientY;
+      }
     }
     const ll = pick(e); let t = '';
     if (ll && snap) {
@@ -335,9 +399,15 @@
     }
     $('probe').textContent = t;
   });
+  let selK = -1; // the selected grid cell
+  cv.addEventListener('pointerup', (e) => { // a click without a drag selects the cell under the pointer
+    if (!drag || brush >= 0 || Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 4) return;
+    const ll = pick(e); if (ll) { const [j, i] = cellOf(ll); selK = selK === j * NLON + i ? -1 : j * NLON + i; } else selK = -1;
+    drawCell();
+  });
   const endDrag = () => { drag = null; if (geoDirty) { geoDirty = false; worker.postMessage({ cmd: 'geo', geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy }); ring = []; } };
   cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
-  cv.addEventListener('wheel', (e) => { e.preventDefault(); zoom = Math.max(0.6, Math.min(5, zoom * Math.exp(-e.deltaY * 0.0012))); }, { passive: false });
+  cv.addEventListener('wheel', (e) => { e.preventDefault(); const f = Math.exp(-e.deltaY * 0.0012); if (proj === 2 && gl) cam.zoom = Math.max(0.5, Math.min(80, cam.zoom * f)); else zoom = Math.max(0.6, Math.min(40, zoom * f)); }, { passive: false });
 
   // ---- controls ----------------------------------------------------------------------------
   function seg(id, cb) {
@@ -345,7 +415,7 @@
   }
   seg('brush', (v) => { brush = +v; cv.classList.toggle('paint', brush >= 0); });
   seg('vec', (v) => { vec = v; tg.clearRect(0, 0, SW, SH); });
-  seg('proj', (v) => { proj = +v; });
+  seg('proj', (v) => { proj = +v; $('viewHint').textContent = proj === 2 ? 'Blocks: drag to move, Shift-drag or right-drag to turn and tilt, scroll to zoom, click a block to select it.' : 'Drag to turn, scroll to zoom (up to 40×), click a cell to select it.'; });
   $('res').value = String(RES);
   $('lev').value = String(NLEV);
   $('compute').value = USE_GPU ? '1' : '0';
@@ -797,10 +867,32 @@
   let dirty = true, frame = 0;
   function tick() {
     frame++; { const t = performance.now(); if (!hw.ft) hw.ft = t; hw.fn++; if (t - hw.ft > 2000) { hw.fps = hw.fn * 1000 / (t - hw.ft); hw.ft = t; hw.fn = 0; } }
-    if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); }
+    if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); if (selK >= 0 && frame % 30 === 0 && !(document.activeElement && document.activeElement.id === 'cellClear')) drawCell(); }
     if (hovDirty && frame % 12 === 0) { hovDirty = false; drawHov(); }
     stepParticles(); compose(); present();
     requestAnimationFrame(tick);
+  }
+  // ---- selected grid cell: every per-cell quantity the model sends ---------------------------------
+  function drawCell() {
+    const el = $('cell'); if (selK < 0 || selK >= N) { el.hidden = true; return; }
+    el.hidden = false; const k = selK, j = Math.floor(k / NLON), i = k % NLON, la = -90 + (j + 0.5) * 180 / NLAT, lo = -180 + (i + 0.5) * 360 / NLON, land = geo[k] === 1;
+    const dla = 180 / NLAT, dlo = 360 / NLON, R = +$('radius').value * 6371, km2 = R * R * (dlo * DEG) * (Math.sin((la + dla / 2) * DEG) - Math.sin((la - dla / 2) * DEG));
+    let h = `<b>Selected cell</b> ${Math.abs(la).toFixed(1)}°${la >= 0 ? 'N' : 'S'} ${Math.abs(lo).toFixed(1)}°${lo >= 0 ? 'E' : 'W'} · row ${j + 1} of ${NLAT}, column ${i + 1} of ${NLON} · ${Math.round(km2).toLocaleString()} km² · ` +
+      (land ? `land, ${Math.round(elev[k]).toLocaleString()} m above sea level` : geo[k] === 2 ? 'submerged ridge' : `sea, ${bathy[k] > 0 ? Math.round(bathy[k]).toLocaleString() + ' m deep' : 'depth set by the model'}`) +
+      ` <button id="cellClear">Clear</button><div class="cellgrid">`;
+    if (snap) {
+      const dir = (u, v) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((Math.atan2(-u, -v) / DEG + 360) % 360) / 45) % 8];
+      const item = (v, n) => `<div><b>${v}</b><span>${n}</span></div>`;
+      h += item(`${Math.hypot(snap.ul[k], snap.vl[k]).toFixed(1)} m/s from ${dir(snap.ul[k], snap.vl[k])}`, 'Surface wind') + item(`${Math.hypot(snap.uu[k], snap.vu[k]).toFixed(1)} m/s from ${dir(snap.uu[k], snap.vu[k])}`, 'Jet-level wind');
+      for (const [key, L] of Object.entries(LAYERS)) {
+        if (key === 'geo' || (L.land && !land) || (L.ocean && land)) continue;
+        let a = null; try { a = L.get(snap); } catch (e) { a = null; }
+        if (!a || a.length !== N || !isFinite(a[k])) continue;
+        const x = a[k], name = L.name.replace(/^[A-Z0-9_]+ · /, '').replace(/ \(.*\)$/, '');
+        h += item(key === 'biome' ? BIOME[Math.round(x)][0] : `${Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 10 ? x.toFixed(1) : x.toFixed(2)} ${L.unit}`, name);
+      }
+    }
+    el.innerHTML = h + '</div>'; $('cellClear').onclick = () => { selK = -1; drawCell(); };
   }
   // ---- settings links, saved runs, reference run, guided experiments ------------------------------
   const ctrls = () => Array.from(document.querySelectorAll('#left input[id], #left select[id]')).filter(e => e.id !== 'preset' && e.type !== 'file' && e.id !== 'guide');

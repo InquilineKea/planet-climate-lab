@@ -137,10 +137,12 @@
       <label class="chk"><input type="checkbox" id="showCloud"> Clouds</label>
       <label class="chk" title="Show each model grid cell as a flat block, as the model sees it"><input type="checkbox" id="cells" checked> Grid cells</label>
       <label class="chk"><input type="checkbox" id="gridl"> Grid lines</label>
-      <div class="seg right" id="proj"><button data-v="0" class="on">Globe</button><button data-v="1">Map</button></div>
+      <div class="seg right" id="proj"><button data-v="0" class="on">Globe</button><button data-v="1">Map</button><button data-v="2" title="Every grid cell as a block, raised by the height of its terrain and coloured by the chosen layer">Blocks</button></div>
     </div>
     <div id="view"><canvas id="gl" width="900" height="600"></canvas><div id="probe" class="mono"></div><canvas id="axis" width="150" height="110" title="The planet seen from the side: star to the left, spin axis leaning toward or away from the star as the season dictates, the dot turns once per rotation"></canvas></div>
     <canvas id="legend" width="900" height="30"></canvas>
+    <p class="hint" id="viewHint">Drag to turn, scroll to zoom (up to 40×), click a cell to select it.</p>
+    <div id="cell" class="cell" hidden></div>
     <div id="stats" class="stats"></div>
   </section>
   <aside class="panel" id="right">
