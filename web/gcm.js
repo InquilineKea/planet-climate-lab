@@ -95,7 +95,9 @@
     // through the snow pack; it spreads downhill to neighbouring land over iceTau years and calves where it meets the
     // sea; its surface height (bed + 0.7 of the thickness, the rest sinks into the mantle) feeds back on temperature
     // and winds. iceAccel multiplies every thickness change so that sheets grow in model years, not millennia. 0 = off
-    iceAccel: 0, snowFirn: 1500, iceTau: 5000,
+    iceSea: 4,           // ice next to the sea leaves this many times faster (ice streams and shelves are not resolved)
+    iceH0: 2000, iceExp: 3, // the flow speeds up as (thickness / iceH0) to the power iceExp
+    iceAccel: 0, snowFirn: 1500, iceTau: 1000,
     // plant cover that grows, dies back and spreads from neighbouring cells instead of following the climate at once.
     // vegDyn multiplies its rates (0 = off); trees need vegTreeYr years to fill a cell, grass vegGrassYr
     vegDyn: 0, vegTreeYr: 30, vegGrassYr: 3,
@@ -1401,12 +1403,12 @@
       iceD.fill(0);
       for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) {
         const k = j * nlon + i; if (!(iceH[k] > 0)) continue;
-        const s0 = bed[k] + 0.7 * iceH[k]; let out = 0;
+        const s0 = bed[k] + 0.7 * iceH[k], hf = Math.pow(iceH[k] / p.iceH0, p.iceExp); let out = 0; // thick ice deforms far more easily, so it flows faster
         for (let q = 0; q < 4; q++) {
           const jn = q === 2 ? j - 1 : q === 3 ? j + 1 : j; if (jn < 0 || jn >= nlat) continue;
           const kn = q === 0 ? j * nlon + (i + 1) % nlon : q === 1 ? j * nlon + (i + nlon - 1) % nlon : jn * nlon + i;
           const sn = geo[kn] === LAND ? bed[kn] + 0.7 * iceH[kn] : 0; if (sn >= s0) continue;
-          const mv = Math.min(0.2 * iceH[k] - out, fr * (s0 - sn)); if (!(mv > 0)) continue;
+          const mv = Math.min(0.2 * iceH[k] - out, fr * (s0 - sn) * hf * (geo[kn] === LAND ? 1 : p.iceSea)); if (!(mv > 0)) continue;
           out += mv; if (geo[kn] === LAND) iceD[kn] += mv * cosc[j] / cosc[jn]; // into the sea: calved and lost
         }
         iceD[k] -= out;

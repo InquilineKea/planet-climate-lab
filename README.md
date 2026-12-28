@@ -84,12 +84,18 @@ simplified, resolution is coarse, and runs are short.
   measured speed, and copies it as text. Only an NVIDIA T4 under Linux Chrome has been measured.
 - **Slow components** (all off by default, all computed on the CPU between GPU chunks):
   - *Ice sheets* (`iceAccel`): snow above 1,500 kg/m2 turns to ice; ice moves to lower neighbouring
-    land at a rate set by the surface slope (`iceTau`), is lost where it reaches the sea, and feeds
-    the snow pack where that melts. The surface rises by 70% of the thickness (the bed sinks by the
-    rest), which changes temperature and winds. Land that starts cold and high starts as ice.
-    The faster settings multiply every thickness change. Limits: not a flow law; no ice shelves, no
-    basal sliding, no delayed bed response; sea level and ocean salt do not change; accumulation
-    and flow are not tuned, so Modern Earth's ice volume drifts (see the stats tile).
+    land at a rate set by the surface slope (`iceTau`) times the cube of the thickness (thick ice
+    deforms far more easily; `iceH0`, `iceExp`), leaves four times faster where it meets the sea
+    (`iceSea`, standing in for ice streams and shelves), and feeds the snow pack where that melts.
+    The surface rises by 70% of the thickness (the bed sinks by the rest), which changes temperature
+    and winds. Land that starts cold and high starts as ice. The faster settings multiply every
+    thickness change. `iceTau` was set so Modern Earth's ice holds near the real 30 M km3: on GPU at
+    1,000x it starts at 29, falls to 23 in the first 1,000 ice-years while the starting shape
+    relaxes, and is back at 29.5 and nearly level (+0.4 per 1,000 years) by 9,000. Limits: a
+    simplified flow rule, not a full ice model; no explicit ice shelves, no basal sliding, no delayed
+    bed response; sea level and ocean salt do not change; Greenland ends about a third too thin; the
+    snowfall that feeds the ice depends on the model's own climate, so other grids, level counts or
+    radiation settings will balance at a different volume.
   - *Plant cover* (`vegDyn`): each land cell has a tree share and a grass share that grow toward
     what its vegetation zone supports (grass about 3 years, trees about 30 and only with seed from
     the cell or a neighbour) and die back three times faster. The mix sets the land albedo.
