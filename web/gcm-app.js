@@ -43,6 +43,17 @@
     for (let k = 0; k < N; k++) { const m = cnt[k] ? out[k] / cnt[k] : 0; out[k] = Math.max(0, m); bathy[k] = Math.max(0, -m); } // measured depth where the cell mean is below sea level
     return out;
   }
+  // Mars: MOLA elevation at 1 degree, raised by MARS_BASE so the northern plains sit near zero (the model has no negative heights)
+  const MARS_BASE = 5000;
+  function sampleMarsElev() {
+    const e = MarsData.elevation(), out = new Float32Array(N), cnt = new Uint16Array(N);
+    for (let jf = 0; jf < 180; jf++) {
+      const j = Math.min(NLAT - 1, Math.floor((jf + 0.5) / 180 * NLAT)), row = jf * 360;
+      for (let i = 0; i < 360; i++) { const k = j * NLON + Math.min(NLON - 1, Math.floor((i + 0.5) / 360 * NLON)); out[k] += e[row + i] + MARS_BASE; cnt[k]++; }
+    }
+    for (let k = 0; k < N; k++) out[k] = Math.max(0, cnt[k] ? out[k] / cnt[k] : 0);
+    return out;
+  }
   for (const [k, v] of Object.entries(ClimateMasks.maps)) {
     presets[k] = {
       name: v.age ? `${v.age} Ma: ${AGE_NAMES[v.age] || ''}` : v.name, group: 'Earth through time',
@@ -135,6 +146,10 @@
   // the layer as drawn: the field itself, or its difference from the held reference run
   // Worlds far colder or hotter than the fixed temperature scale (Mars, Titan, a starless planet): fit the scale to the data
   function farScale(L, a) {
+    if (a && L.cm === 'relief') { // terrain far taller than Earth's (Mars): stretch the scale to its highest cell
+      if (snap._rk !== a) { let hi = 0; for (let k = 0; k < a.length; k++) if (a[k] > hi) hi = a[k]; snap._rk = a; snap._r = hi > 1.5 * L.max ? Object.assign({}, L, { max: Math.ceil(hi / 4000) * 4000 }) : null; }
+      return snap._r || L;
+    }
     if (!a || L.cm !== 'thermal' || L.unit !== '°C') return L;
     if (snap._fk !== layer) {
       let lo = 1e9, hi = -1e9, m = 0; for (let k = 0; k < a.length; k++) { const v = a[k]; m += v; if (v < lo) lo = v; if (v > hi) hi = v; } m /= a.length;
@@ -145,7 +160,7 @@
   }
   let ref = null;
   function effLayer() {
-    const L = LAYERS[layer], a = snap ? L.get(snap) : null;
+    const L = LAYERS[layer], a = snap ? L.get(snap) : null; if (!snap) return { L, a };
     if (!ref || !$('cmpDiff').checked || !a || layer === 'biome' || layer === 'geo') return { L: farScale(L, a), a };
     const b = LAYERS[layer].get(ref.snap); if (!b || b.length !== a.length) return { L, a };
     if (snap._dk !== layer) { snap._dk = layer; snap._d = Float32Array.from(a, (x, k) => x - b[k]); }
@@ -496,7 +511,7 @@
       areaTxt: `${Math.round(km2 / 2.58999).toLocaleString()} square mile (${Math.round(km2).toLocaleString()} km²)` };
   }
   function openTile(k) {
-    if (!tile && typeof TileView !== 'undefined') tile = TileView.create($('view'), { get nlat() { return NLAT; }, get nlon() { return NLON; }, cell: tileCell, elev: () => elev, geo: () => geo, earth: () => presetKey === 'modern', rev: () => geoRev,
+    if (!tile && typeof TileView !== 'undefined') tile = TileView.create($('view'), { get nlat() { return NLAT; }, get nlon() { return NLON; }, cell: tileCell, elev: () => elev, geo: () => geo, earth: () => presetKey === 'modern', mars: () => presetKey === 'mars' && typeof MarsData !== 'undefined' ? MARS_BASE : 0, rev: () => geoRev,
       select: (kk) => { selK = kk; tsSel = kk === tsPin.k ? JSON.parse(JSON.stringify(tsPin)) : newTs(kk); sendCell(); drawCell(); } });
     if (tile && snap) tile.open(k);
   }
@@ -590,7 +605,7 @@
   $('star').onchange = () => { starNote(); restartSoon(); }; $('veg').onchange = restartSoon; starNote();
   function setPlanet(pl) {
     const P = Object.assign({}, TR.EARTH, pl);
-    $('star').value = String(P.star || 5772); starNote();
+    $('star').value = String(P.star || 5772); starNote(); $('gas').value = P.gas || 'air';
     $('radius').value = P.radius; $('gravity').value = P.gravity; $('rot').value = Math.log2(P.rotDays / 0.99727); $('locked').checked = P.locked;
     $('year').value = Math.log2(P.yearDays); $('ecc').value = P.ecc; $('psurf').value = Math.log2(P.psurf); $('solar').value = P.flux; $('obl').value = P.obliquity; $('co2').value = P.co2; $('geo').value = P.geoFlux; $('peri').value = P.peri; $('season').value = '';
     for (const id of Object.keys(fmt)) if ($(id + 'O')) $(id + 'O').textContent = fmt[id]($(id).value);
@@ -606,7 +621,8 @@
     presetKey = key; const P = presets[key]; custom.hidden = true; $('presetDesc').textContent = P.desc;
     coldStart = (P.world && P.world.start) || null; $('init').value = coldStart ? 'snowball' : 'warm';
     bathy = new Float32Array(N); $('terrNote').textContent = ''; $('terrSpec').value = '';
-    if (P.world && P.world.map) { geo = presets[P.world.map].make(); elev = new Float32Array(N); setPlanet(P.world.planet); $('terrain').value = 'flat'; $('seedO').textContent = ''; }
+    if (P.world && P.world.data === 'mars' && typeof MarsData !== 'undefined') { geo = new Uint8Array(N).fill(1); elev = sampleMarsElev(); setPlanet(P.world.planet); $('terrain').value = 'flat'; $('land').value = 100; $('seedO').textContent = ''; $('terrNote').textContent = 'Measured Mars elevation (MOLA), raised 5 km so the northern plains sit near zero.'; }
+    else if (P.world && P.world.map) { geo = presets[P.world.map].make(); elev = new Float32Array(N); setPlanet(P.world.planet); $('terrain').value = 'flat'; $('seedO').textContent = ''; }
     else if (P.world) { $('terrain').value = P.world.terrain; $('land').value = Math.round(P.world.land * 100); seedNo = P.world.seed || 1; setPlanet(P.world.planet); makeTerrain(); }
     else { geo = P.make(); elev = P.edElev && typeof EarthData !== 'undefined' ? sampleEDElev() : new Float32Array(N); setPlanet({}); $('terrain').value = 'flat'; $('seedO').textContent = ''; }
     if (!P.world || P.world.map) { let l = 0, w = 0; for (let j = 0; j < NLAT; j++) { const c = Math.cos((-90 + (j + 0.5) * 180 / NLAT) * Math.PI / 180); for (let i = 0; i < NLON; i++) { w += c; if (geo[j * NLON + i] === 1) l += c; } } $('land').value = Math.round(100 * l / w); }

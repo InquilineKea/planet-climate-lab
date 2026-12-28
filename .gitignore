@@ -8,3 +8,4 @@ refs/modern.png
 *.log
 # observed climatologies downloaded by tools/make_obs.py: outputs are baked into web/obs.js
 refs/obs/
+refs/megt90n000cb.*

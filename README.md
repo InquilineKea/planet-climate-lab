@@ -93,8 +93,10 @@ simplified, resolution is coarse, and runs are short.
   heat-transport chart adds a dashed line: that net radiation summed from the south pole to each
   latitude, which is the northward transport the radiation budget needs. It matches the model's
   total transport (atmosphere plus ocean) only when the climate is steady.
-- **Mars, Titan and TRAPPIST-1 d, e, f, g presets.** Mars: 0.006 bar of CO₂, all land, its real size,
-  gravity, day, year, orbit and tilt, on generated terrain; no dust, no CO₂ ice caps. Titan: its
+- **Mars, Titan and TRAPPIST-1 d, e, f, g presets.** Mars: a thin CO₂ atmosphere, all land, its real size,
+  gravity, day, year, orbit and tilt, on the measured MOLA elevation map (`marsdata.js`, built by
+  `tools/make_marsdata.py`), raised 5 km because the model has no negative heights, which clips
+  the floor of Hellas; no dust, no CO₂ ice caps. Titan: its
   size, gravity, 16-day rotation, 1.5 bar and 1.1% of Earth's sunlight, with none of its methane
   weather, haze or greenhouse, and a year capped at 1,024 days. The TRAPPIST-1 planets are tidally
   locked ocean worlds under a 2,570 K star with assumed air. Surface pressure now goes down to

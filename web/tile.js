@@ -41,30 +41,34 @@
       const g = (j, i) => f(kAt(Math.max(0, Math.min(NLAT() - 1, j)), i));
       return (g(y0, x0) * (1 - fx) + g(y0, x0 + 1) * fx) * (1 - fy) + (g(y0 + 1, x0) * (1 - fx) + g(y0 + 1, x0 + 1) * fx) * fy;
     }
-    let relief = null, ED = null, edE = null, edM = null;
+    let relief = null, ED = null, MD = false, edE = null, edM = null, earthE = null, marsE = null;
     function prep() {
       const n = NLAT() * NLON(), e = api.elev(); relief = new Float32Array(n);
       for (let j = 0; j < NLAT(); j++) for (let i = 0; i < NLON(); i++) { let lo = 1e9, hi = -1e9; for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const k = kAt(j + dj, i + di); if (k < 0) continue; lo = Math.min(lo, e[k]); hi = Math.max(hi, e[k]); } relief[j * NLON() + i] = hi - lo; }
       ED = api.earth() && root.EarthData ? root.EarthData : null;
-      if (ED) { edE = edE || ED.elevation(); edM = edM || ED.decodeMask(ED.masks.modern); }
+      if (ED) { edE = earthE || (earthE = ED.elevation()); edM = edM || ED.decodeMask(ED.masks.modern); }
+      const mb = api.mars ? api.mars() : 0; MD = !!mb; // Mars: measured elevation, all land
+      if (MD) edE = marsE || (marsE = Float32Array.from(root.MarsData.elevation(), v => v + mb));
     }
     // height (m) and land or sea at fractional cell coordinates (y from the south, x from the west)
     function ground(y, x) {
       const e = api.elev(), g = api.geo(), R = bil(k => relief[k], y, x);
       let h, land;
-      if (ED) {
+      if (ED || MD) {
         const la = y / NLAT() * 180, lo = (((x / NLON()) % 1) + 1) % 1 * 360, j0 = Math.max(0, Math.min(178, Math.floor(la - 0.5))), i0 = Math.floor(lo - 0.5), fy = Math.max(0, Math.min(1, la - 0.5 - j0)), fx = lo - 0.5 - i0;
         const E = (j, i) => Math.max(0, edE[j * 360 + ((i % 360) + 360) % 360]);
         h = (E(j0, i0) * (1 - fx) + E(j0, i0 + 1) * fx) * (1 - fy) + (E(j0 + 1, i0) * (1 - fx) + E(j0 + 1, i0 + 1) * fx) * fy;
-        const M = ED.META, mj = Math.min(M.maskNlat - 1, Math.floor(la / 180 * M.maskNlat)), mi = Math.min(M.maskNlon - 1, Math.floor(lo / 360 * M.maskNlon));
-        land = edM[mj * M.maskNlon + mi] === 1;
+        if (MD) land = true; else {
+          const M = ED.META, mj = Math.min(M.maskNlat - 1, Math.floor(la / 180 * M.maskNlat)), mi = Math.min(M.maskNlon - 1, Math.floor(lo / 360 * M.maskNlon));
+          land = edM[mj * M.maskNlon + mi] === 1;
+        }
       } else {
         h = bil(k => e[k], y, x);
         land = bil(k => g[k] === 1 ? 1 : 0, y, x) + 0.5 * (vnoise(x * 5 + 11, y * 5 + 7) - 0.5) > 0.5;
       }
       if (!land) return [0, false];
       const n = fbm(x * 3.1, y * 3.1), amp = 0.3 * R + 0.12 * h + 40;
-      return [Math.max(3, h + amp * (n - 0.45) * (ED ? 0.6 : 1)), true];
+      return [Math.max(3, h + amp * (n - 0.45) * (ED || MD ? 0.6 : 1)), true];
     }
     // one column of ground at res columns per cell: the cell's cover scattered by a per-column random number
     function column(v, d, k, y, x, res, X0, Z0, w, dim, trees) {
@@ -78,7 +82,8 @@
         else { const tw = Math.max(0, Math.min(1, (d.Ts + 2) / 30)); c = [0.05 + 0.08 * tw, 0.2 + 0.25 * tw, 0.42 + 0.2 * tw]; }
       } else {
         const tc = d.Ts - 6.5e-3 * (h - d.elev); // colder up the slope
-        if (d.sheet > 1) { c = [0.86, 0.93, 0.98]; top += Math.min(0.08, d.sheet * hs * 0.3); }
+        if (MD) { const q = 0.75 + 0.5 * r2, rk = h > d.elev + 0.4 * relief[k] + 150; c = rk ? [0.42 * q, 0.25 * q, 0.19 * q] : [0.66 * q, 0.36 * q, 0.2 * q]; } // Mars: rust dust and darker rock (the model's leftover water snow is not drawn)
+        else if (d.sheet > 1) { c = [0.86, 0.93, 0.98]; top += Math.min(0.08, d.sheet * hs * 0.3); }
         else if (r1 < fsn || (tc < -4 && h > d.elev + 250)) c = [0.95, 0.96, 0.98];
         else if (r2 < shares[0] * Math.max(0, Math.min(1, tc / 6))) { c = cold ? [0.1, 0.27, 0.16] : [0.12, 0.36, 0.13]; tree = 1; }
         else if (r2 < shares[0] + shares[1]) { const wv = Math.min(1, d.soil * 1.5); c = d.biome === 2 && d.tree == null ? [0.5, 0.47, 0.3] : [0.5 - 0.22 * wv, 0.55 - 0.02 * wv, 0.22]; } // tundra: dull steppe
@@ -187,7 +192,7 @@
       const now = performance.now(), dt = Math.min(0.1, (now - tPrev) / 1000); tPrev = now; if (walk) step(dt);
       const w = box.clientWidth, h = box.clientHeight; if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
       const d = api.cell(K); if (!d) return;
-      const lit = d.light == null ? 1 : 0.3 + 0.7 * d.light, grey = Math.min(1, d.cloud * 1.2), sky = [(0.45 + 0.25 * grey) * lit, (0.66 + 0.06 * grey) * lit, (0.92 - 0.14 * grey) * lit];
+      const lit = d.light == null ? 1 : 0.3 + 0.7 * d.light, grey = Math.min(1, d.cloud * 1.2), sky = MD ? [0.8 * lit, 0.62 * lit, 0.45 * lit] : [(0.45 + 0.25 * grey) * lit, (0.66 + 0.06 * grey) * lit, (0.92 - 0.14 * grey) * lit];
       gl.viewport(0, 0, w, h); gl.clearColor(sky[0], sky[1], sky[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
       gl.useProgram(pr); gl.uniformMatrix4fv(uM, false, matrix()); gl.uniform3fv(uSky, sky); gl.uniform1f(uLit, lit); gl.uniform2f(uFog, walk ? 0.15 : 3, walk ? 1.6 : 5);
       gl.enableVertexAttribArray(aP); gl.enableVertexAttribArray(aC);
