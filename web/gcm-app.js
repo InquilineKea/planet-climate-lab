@@ -731,6 +731,20 @@
     for (const r of ring) for (let k = 0; k < N; k++) { m.Ta[k] += r.Ta[k] / ring.length; m.P[k] += r.P[k] / ring.length; m.ice[k] += r.ice[k] / ring.length; }
     sc = ClimateScore.score(m, NLAT, NLON, geo); sc.months = ring.length;
   }
+  // Rain-belt check after Bischoff and Schneider (2014): rain-weighted latitude within 30° of the equator, the latitude where the
+  // atmosphere's energy transport changes sign, and their first-order estimate -F0 / (a * net energy input at the equator)
+  function rainBelt() {
+    const m = ring.length && ring[ring.length - 1]; if (!m || $('locked').checked) return null;
+    const lat = m.lat, latE = m.latE, P = m.zP, H = m.HA, a = 6.371e6 * +$('radius').value;
+    let sw = 0, sl = 0, je = 0, efe = NaN;
+    for (let j = 0; j < lat.length; j++) if (Math.abs(lat[j]) <= 30) { const w = P[j] * P[j] * P[j] * Math.cos(lat[j] * Math.PI / 180); sw += w; sl += w * lat[j]; }
+    if (!(sw > 0)) return null;
+    for (let j = 0; j < latE.length; j++) if (Math.abs(latE[j]) < Math.abs(latE[je])) je = j;
+    for (let j = 0; j < latE.length - 1; j++) if (H[j] * H[j + 1] < 0 && Math.abs(latE[j]) < 40) { const z = latE[j] + (latE[j + 1] - latE[j]) * H[j] / (H[j] - H[j + 1]); if (!(Math.abs(z) > Math.abs(efe))) efe = z; }
+    if (je < 1 || je > latE.length - 2) return { rain: sl / sw, efe, th: NaN };
+    const nei = (H[je + 1] - H[je - 1]) * 1e15 / (2 * Math.PI * a * a * (Math.sin(latE[je + 1] * Math.PI / 180) - Math.sin(latE[je - 1] * Math.PI / 180)));
+    return { rain: sl / sw, efe, th: nei > 2 ? -H[je] * 1e15 / (2 * Math.PI * a * a * nei) * 180 / Math.PI : NaN };
+  }
   const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT', 'HOd', 'HOl', 'HOm', 'HOa'];
   function average() {
     if (!ring.length) { avg = null; sc = null; return; }
@@ -969,6 +983,7 @@
       st.push([`${f(ie.SH)} S / ${f(ie.NH)} N`, 'Ice edge (last month)']);
       st.push([Math.max(...Array.from(avg.HT, Math.abs)).toFixed(2) + ' PW', 'Peak total heat transport']);
     }
+    const rb = rainBelt(); if (rb) st.push([`${rb.rain.toFixed(0)}° / ${isFinite(rb.efe) ? rb.efe.toFixed(0) + '°' : 'none'}`, `Rain belt latitude / where the air's north-south energy flow is zero, last ${+meanDays.toFixed(0)} days. Theory (Bischoff and Schneider 2014): they move together; estimate from the flow across the equator ${isFinite(rb.th) && Math.abs(rb.th) < 45 ? rb.th.toFixed(0) + '°' : 'not valid here'}`]);
     if (snap.cre) st.push([`${snap.cre.sw.toFixed(0)} / +${snap.cre.lw.toFixed(0)} W/m²`, `Cloud radiative effect: sunlight / heat, net ${(snap.cre.sw + snap.cre.lw).toFixed(0)} (Earth about −47 / +28)`]);
     else if (!banded()) st.push(['not computed', 'Cloud radiative effect: Simple radiation has no separate clouds; choose Banded']);
     $('stats').innerHTML = st.map(s => `<div class="stat"><b>${s[0]}</b><span>${s[1]}</span></div>`).join('');
@@ -1176,5 +1191,5 @@
   { const m = /[#&]s=([^&]+)/.exec(location.hash); if (m) try { const s = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1]))))); s.v = s.v || {}; applySettings(s); linked = true; } catch (e) { $('status').textContent = 'The settings in this link could not be read.'; } }
   if (!linked) loadPreset(presetKey);
   drawLegend(); drawCharts(); start(); tick();
-  window.__lab = { get snap() { return snap; }, get avg() { return avg; }, get hist() { return hist; }, get rec() { return rec; }, get score() { return sc; }, get webgl() { return !!gl; } };
+  window.__lab = { get snap() { return snap; }, get ring() { return ring; }, get avg() { return avg; }, get hist() { return hist; }, get rec() { return rec; }, get score() { return sc; }, get webgl() { return !!gl; } };
 })();

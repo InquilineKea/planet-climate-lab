@@ -101,6 +101,7 @@ simplified, resolution is coarse, and runs are short.
   weather, haze or greenhouse, and a year capped at 1,024 days. The TRAPPIST-1 planets are tidally
   locked ocean worlds under a 2,570 K star with assumed air. Surface pressure now goes down to
   0.004 bar, and temperature maps refit their colour scale on worlds far outside −40 to 40 °C.
+- **Rain belt check** (stats tile): the rain-weighted latitude of the tropical rain belt next to the latitude where the atmosphere's north-south energy flow is zero, with the first-order estimate of Bischoff and Schneider (2014) from the flow across the equator. With a mixed-layer-only ocean and no ocean heat transport (their setup) the aquaplanet's rain belt sits within about 2° of that latitude out to 13°; with ocean currents on, the belt is broader and moves about half as far.
 - **Cloud radiative effect** (Banded radiation only): three map layers (on sunlight, on outgoing
   heat, net) and a stats tile with the global means. At each picture one column in 24 is run again
   without its clouds and compared with the model's last radiation call, and each cell keeps the
