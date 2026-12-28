@@ -20,8 +20,11 @@
     nu: 2.5e5,           // m2 s-1 horizontal diffusion
     filterLat: 45,       // polar Fourier filter poleward of this latitude
     tauDragOcean: 1.2, tauDragLand: 0.6, // days, lower-level Rayleigh drag
-    dthMin: 26,          // K, minimum theta(250) - theta(750): unresolved dry stabilisation
-    A: 200,              // W m-2, outgoing heat at 0 C in the Simple radiation (the energy-balance model's own value is 191.7; raised so that Modern Earth settles near its observed temperature)
+    dthMin: 26,          // K, minimum theta(250) - theta(750) of the two-level core: unresolved dry stabilisation
+    dthMinLev: 3,        // K, the same floor with more levels, where convection and the eddies set the stratification themselves; a
+                         // high floor widens the storms (deformation radius) and moves them and the surface westerlies toward the poles
+    dthInv: 52,          // K per theta(250) - theta(750): lower-level inversions stronger than this are mixed away over tauInv days
+    A: 200.3,            // W m-2, outgoing heat at 0 C in the Simple radiation (the energy-balance model's own value is 191.7; raised so that Modern Earth settles near its observed temperature)
     // Simple radiation: the planet's reflectivity rises 2.26 times faster toward the poles than in the energy-balance model
     // (0.07 against 0.031: low sun and the cloudy high-latitude seas), and snow-free land reflects no more than the sea
     // around it (land is brighter than water, but the sky over the sea is cloudier). Earth's two hemispheres reflect the
@@ -143,7 +146,7 @@
     dragFac: 0.6,        // bottom-level drag time as a fraction of tauDrag*
     tauSponge: 10,       // days, Rayleigh damping of the top level
     dtLevFac: 0.6,       // time-step factor: the deep internal modes of the multi-level core are faster
-    invMax: 2, tauInv: 2 // inversions stronger than invMax x the minimum stratification are mixed away over tauInv days (sigma > 0.4)
+    tauInv: 2            // days, see dthInv (sigma > 0.4)
   };
 
   // vegetation zones: surface albedo in the visible and in the near-infrared (leaves are dark in the first, bright in the second)
@@ -751,8 +754,8 @@
       const U1 = u[NB], V1 = v[NB], U0 = u[0], V0 = v[0], wm = p.windMax, T0 = th[0], T1 = th[NB], D0 = D[0];
       const near = (1 - sig[NB]) / 0.25, qSR = 1 - (1 - p.qSurfRatio) * near, wF = 1 - (1 - p.windFrac) * near; // bottom level -> near-surface ratios
       const rb = (p.radLow - 0.5) * 8, ra = 1 - rb / 2, rst = Math.min(1, dt / (p.tauStrat * 86400));
-      const kmix = Math.min(0.25, p.mixDepth * p.mixDepth * NL * NL * dt / (p.tauMix * 86400)), LC = LV / CP, dmin = p.dthMin / (PIC1 - PIC0);
-      const dmax = dmin * p.invMax, rinv = Math.min(0.5, dt / (p.tauInv * 86400));
+      const kmix = Math.min(0.25, p.mixDepth * p.mixDepth * NL * NL * dt / (p.tauMix * 86400)), LC = LV / CP, dmin = p.dthMinLev / (PIC1 - PIC0);
+      const dmax = p.dthInv / (PIC1 - PIC0), rinv = Math.min(0.5, dt / (p.tauInv * 86400));
       let NS = 0; for (let l = 0; l < NL; l++) if (sig[l] >= 0.8) NS++; NS = Math.max(NS, 1); // convective source layer
       const rc = Math.min(1, dt / (p.tauConv * 3600)), hc = dt / (CP * MASS);
       const kO = 1 / (1 + dt / (p.tauDragOcean * 86400)), lapse = p.lapse * G / 9.81 * 1004 / CP, Hq = p.oroScale * 9.81 / G;
@@ -1629,6 +1632,15 @@
         }
       }
       return {
+        lev: p.dbgLev ? (() => { const o = { th: [], vT: [], uv: [], vv: [], u: [] };
+          for (let l = 0; l < NL; l++) { const zt = [], zvt = [], zuv = [], zvv = [], zu = [];
+            for (let j = 0; j < nlat; j++) { let mt = 0, mv = 0, mu = 0, a = 0, b = 0, c = 0; const r = j * nlon;
+              for (let i = 0; i < nlon; i++) { mt += th[l][r + i]; mu += u[l][r + i]; mv += 0.5 * (v[l][r + i] + v[l][r + nlon + i]); }
+              mt /= nlon; mu /= nlon; mv /= nlon;
+              for (let i = 0; i < nlon; i++) { const vv = 0.5 * (v[l][r + i] + v[l][r + nlon + i]) - mv; a += vv * (th[l][r + i] - mt); b += vv * (u[l][r + i] - mu); c += vv * vv; }
+              zt.push(mt); zu.push(mu); zvt.push(a / nlon); zuv.push(b / nlon); zvv.push(c / nlon); }
+            o.th.push(zt); o.vT.push(zvt); o.uv.push(zuv); o.vv.push(zvv); o.u.push(zu); }
+          o.v2 = Array.from(v[2]).slice(0, n); o.t6 = Array.from(th[6]); return o; })() : null,
         eke, vT, eady, ue, ve, ocUp: f32(ocUp), ud: MOC ? f32(oUd) : null, vd: MOC ? f32(oVd) : null,
         biome: Float32Array.from(biome), alb: f32(albShow),
         zed, zedM: f32(zedM), netM: f32(netM), creS: BAND ? f32(creS) : null, creL: BAND ? f32(creL) : null, cre: BAND ? creGlobal() : null, om,
@@ -1700,13 +1712,13 @@
     // orbit and the diagnostics stay here and run once per chunk on the state it hands back.
     let lastOcDay = -1;
     function physParams() { // every scalar the column physics and the drag use, in the same form as physics()
-      const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)) - gasLw, near = (1 - sig[NB]) / 0.25, rb = (p.radLow - 0.5) * 8, dmin = p.dthMin / (PIC1 - PIC0);
+      const Abase = p.A - 5.35 * Math.log(Math.max(p.co2, 1e-6)) - gasLw, near = (1 - sig[NB]) / 0.25, rb = (p.radLow - 0.5) * 8, dmin = p.dthMinLev / (PIC1 - PIC0);
       let NS = 0; for (let l = 0; l < NL; l++) if (sig[l] >= 0.8) NS++;
       return {
         efix: p.energyFix ? fix.rate * dt / colHeat : 0,
         Abase, olrCold: (p.A - 80 * p.B) * Math.max(0.2, Abase / p.A), B: p.B, Blocal: p.Blocal, tN, tS, windMax: p.windMax,
         qSR: 1 - (1 - p.qSurfRatio) * near, wF: 1 - (1 - p.windFrac) * near, rb, ra: 1 - rb / 2, rst: Math.min(1, dt / (p.tauStrat * 86400)),
-        kmix: Math.min(0.25, p.mixDepth * p.mixDepth * NL * NL * dt / (p.tauMix * 86400)), LC: LV / CP, dmin, dmax: dmin * p.invMax, rinv: Math.min(0.5, dt / (p.tauInv * 86400)),
+        kmix: Math.min(0.25, p.mixDepth * p.mixDepth * NL * NL * dt / (p.tauMix * 86400)), LC: LV / CP, dmin, dmax: p.dthInv / (PIC1 - PIC0), rinv: Math.min(0.5, dt / (p.tauInv * 86400)),
         NSrc: Math.max(NS, 1), rc: Math.min(1, dt / (p.tauConv * 3600)), hc: dt / (CP * MASS), lapse: p.lapse * G / 9.81 * 1004 / CP, Hq: p.oroScale * 9.81 / G,
         pe: 1 - Math.exp(-dt / (2 * 86400)), sfcLapse: p.sfcLapse, gust: p.gust, chFac: RHO_A * p.Cd, swAtm: p.swAtm, lw0: p.lw0, lwK: p.lwK, geoFlux: p.geoFlux,
         albLand: p.albLand, albIce: p.albIce, soilMax: p.soilMax, blRH: p.blRH, CT, CD, landK: p.landK, snowAlb: p.snowAlb, snowDeep: p.snowDeep, albSheet: p.albSheet, snowRamp: p.snowRamp, snowMax: p.snowMax, LFW: LF_W, Tf: p.Tf, Co, LF, iceRamp: p.iceRamp, kIce: p.kIce, radLow: p.radLow,

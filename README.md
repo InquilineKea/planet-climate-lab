@@ -230,6 +230,22 @@ simplified, resolution is coarse, and runs are short.
   still peak near 27 degrees, and the Banded scheme keeps its warm south (it does not use these
   albedos). The split of ocean heat transport into its four parts is in the averaged output
   (`HOd`, `HOl`, `HOm`, `HOa`). `?gp={"name":value}` in the address sets any model constant.
+- **Storm position** (from the check against Walker and Schneider 2006): on the aquaplanet the surface
+  westerlies peaked near 68 degrees with easterlies reaching 40 degrees, and the storms were two to
+  three times too long (4 waves around a latitude circle at 45 degrees). Cause: the floor on the
+  air's stratification, 26 K between 250 and 750 hPa, carried over from the two-level core. With
+  more levels the floor is now 3 K (`dthMinLev`), so convection and the storms set the
+  stratification; the limit on inversions keeps its old value (`dthInv`). Aquaplanet with a
+  mixed-layer ocean and no tilt, after: westerlies peak at 48 to 52 degrees and start at 35 to 38
+  degrees, polar easterlies appear, 5 to 6 waves at 45 degrees, and the eddies carry momentum into
+  45 to 55 degrees from both sides. Modern Earth (GPU, 5 degrees, Simple radiation, about 13 model
+  years, one run each): the air carries 5.6 PW at its peak (was 4.9), the poles are 4 to 5 C warmer,
+  temperature RMS error 3.3 C (was 3.1) after raising `A` from 200 to 200.3. Runs that differ only
+  slightly in `A` differ by about 1 C in the global mean, so that tuning is not resolved. Not fixed:
+  Modern Earth's high-altitude wind still peaks at 27 to 37 degrees in both hemispheres and its
+  surface westerlies stay weak (1 to 2 m/s zonal mean). Not rerun: Banded radiation, the other
+  worlds, finer grids. `?gp={"dbgLev":1}` adds per-level zonal means and eddy fluxes to each
+  snapshot (`tools/schneider/levels.py`).
 - **Energy over terrain**: terrain narrows the faces between cells (thin walls), but the wind at a
   narrowed face was still turned by the Coriolis force, slowed by drag and counted as kinetic energy
   as if the whole face were open. Slowing it then released heat that had never been taken from the
