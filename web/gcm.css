@@ -61,3 +61,7 @@ table.prof tr.sfc td { border-top:1px solid var(--line); border-bottom:1px solid
 .cell .trbar { clear:both; margin:6px 0 2px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .cell .trbar button { float:none; }
 .cell .trbar select { width:auto; }
+.cell .tsbar { clear:both; margin:8px 0 4px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.cell .tsbar button { float:none; }
+.cell .tsbar select { width:auto; }
+#tsC { max-width:700px; }

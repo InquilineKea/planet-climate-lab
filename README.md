@@ -87,6 +87,11 @@ simplified, resolution is coarse, and runs are short.
   are a few cm/s, so it needs model years to cross a basin. A steady source adds one
   puff a day. The tracer changes nothing in the model, is moved on the CPU (also in GPU runs) with a
   simple upwind scheme that smears it, and is not kept by Save run.
+- **A cell over time**: the cell panel charts the selected cell's history (air or surface
+  temperature, rain, wind, cloud, humidity, pressure, sea ice, snow) from the moment it is selected.
+  "Pin this cell to compare" keeps recording it while another cell is selected, and the chart shows
+  both; "Download CSV" saves every recorded quantity for both cells. The values are instants, one
+  per picture the model sends, thinned to keep at most 1,600 points per cell.
 - **Column under a cell**: the cell panel lists every air level (pressure, height, temperature,
   humidity, wind) and every ocean layer (depth range, temperature, salt) or the ground (two soil
   layers, snow, ice sheet), with temperature and humidity curves. In Blocks, "Layers" draws them as

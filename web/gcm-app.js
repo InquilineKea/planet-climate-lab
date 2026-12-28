@@ -453,13 +453,44 @@
     $('probe').textContent = t;
   });
   const trUI = { kind: '0', cont: false };
+  // history of the selected cell and of one pinned cell, sampled from every picture the model sends
+  const TSV = { Ta: ['Surface air temperature', '°C', (s, k) => s.Ta[k]], Ts: ['Surface temperature', '°C', (s, k) => s.Ts[k]], precip: ['Precipitation', 'mm/day', (s, k) => s.precip[k]], wind: ['Surface wind speed', 'm/s', (s, k) => Math.hypot(s.ul[k], s.vl[k])], jet: ['Jet-level wind speed', 'm/s', (s, k) => Math.hypot(s.uu[k], s.vu[k])], cloud: ['Cloud cover', 'fraction', (s, k) => s.cloud[k]], q: ['Humidity', 'g/kg', (s, k) => s.q[k]], psa: ['Surface pressure anomaly', 'hPa', (s, k) => s.psa[k]], ice: ['Sea-ice thickness', 'm', (s, k) => s.ice[k]], snow: ['Snow depth', 'cm', (s, k) => s.snow ? s.snow[k] / 3 : NaN] };
+  const newTs = (k) => { const o = { k, t: [], v: {} }; for (const key in TSV) o.v[key] = []; return o; };
+  let tsSel = newTs(-1), tsPin = newTs(-1), tsVar = 'Ta';
+  function tsRecord(s) {
+    for (const o of [tsSel, tsPin]) {
+      if (o.k < 0 || o.k >= N || (o.t.length && s.year <= o.t[o.t.length - 1])) continue;
+      o.t.push(s.year); for (const key in TSV) o.v[key].push(TSV[key][2](s, o.k));
+      if (o.t.length > 1600) { const h = (a) => a.filter((x, i) => i % 2 === 0); o.t = h(o.t); for (const key in TSV) o.v[key] = h(o.v[key]); } // keep the whole span at half the detail
+    }
+  }
+  const cellName = (k) => { const la = -90 + (Math.floor(k / NLON) + 0.5) * 180 / NLAT, lo = -180 + (k % NLON + 0.5) * 360 / NLON; return `${Math.abs(la).toFixed(1)}°${la >= 0 ? 'N' : 'S'} ${Math.abs(lo).toFixed(1)}°${lo >= 0 ? 'E' : 'W'}`; };
+  function drawTs() {
+    const c = $('tsC'); if (!c) return; const g = c.getContext('2d'), W = c.width, H = c.height, x0 = 46, x1 = W - 8, y0 = 8, y1 = H - 20;
+    g.clearRect(0, 0, W, H); g.font = '11px system-ui, sans-serif'; g.textBaseline = 'middle';
+    const ser = [[tsSel, '#f59e42', []], [tsPin, '#4fc3f7', [5, 4]]].filter(x => x[0].k >= 0 && x[0].t.length > 1);
+    g.strokeStyle = '#243447'; g.lineWidth = 1; g.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0);
+    if (!ser.length) { g.fillStyle = '#9fb3c8'; g.textAlign = 'center'; g.fillText('Collecting… the chart starts when the cell is selected and grows as the model runs', (x0 + x1) / 2, (y0 + y1) / 2); return; }
+    let lo = Infinity, hi = -Infinity, ta = Infinity, tb = -Infinity;
+    for (const [o] of ser) { for (const x of o.v[tsVar]) if (isFinite(x)) { if (x < lo) lo = x; if (x > hi) hi = x; } ta = Math.min(ta, o.t[0]); tb = Math.max(tb, o.t[o.t.length - 1]); }
+    if (!(hi >= lo)) { g.fillStyle = '#9fb3c8'; g.textAlign = 'center'; g.fillText('No values for this quantity here', (x0 + x1) / 2, (y0 + y1) / 2); return; }
+    if (hi - lo < 1e-6) { hi += 0.5; lo -= 0.5; } const pad = 0.06 * (hi - lo); lo -= pad; hi += pad;
+    const X = (t) => x0 + (x1 - x0) * (t - ta) / Math.max(tb - ta, 1e-9), Y = (v) => y1 - (y1 - y0) * (v - lo) / (hi - lo), f = (v) => Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2);
+    g.fillStyle = '#9fb3c8'; g.textAlign = 'right'; g.fillText(f(hi), x0 - 4, y0 + 5); g.fillText(f(lo), x0 - 4, y1 - 5);
+    const span = tb - ta, lab = (t) => span < 0.2 ? `day ${(t * yearDays()).toFixed(0)}` : `year ${t.toFixed(2)}`;
+    g.textAlign = 'left'; g.fillText(lab(ta), x0, H - 8); g.textAlign = 'right'; g.fillText(lab(tb), x1, H - 8);
+    for (const [o, col, dash] of ser) {
+      g.strokeStyle = col; g.lineWidth = 1.5; g.setLineDash(dash); g.beginPath(); let st = false;
+      o.v[tsVar].forEach((v, i) => { if (!isFinite(v)) { st = false; return; } if (st) g.lineTo(X(o.t[i]), Y(v)); else { g.moveTo(X(o.t[i]), Y(v)); st = true; } }); g.stroke(); g.setLineDash([]);
+    }
+  }
   let selK = -1, stkDirty = true; // the selected grid cell
   const sendCell = () => { stkDirty = true; if (worker) worker.postMessage({ cmd: 'cell', k: selK }); };
   $('stack').onchange = () => { stkDirty = true; };
   cv.addEventListener('pointerup', (e) => { // a click without a drag selects the cell under the pointer
     if (!drag || brush >= 0 || Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 4) return;
     const ll = pick(e); if (ll) { const [j, i] = cellOf(ll); selK = selK === j * NLON + i ? -1 : j * NLON + i; } else selK = -1;
-    sendCell(); drawCell();
+    tsSel = selK >= 0 && selK === tsPin.k ? JSON.parse(JSON.stringify(tsPin)) : newTs(selK); sendCell(); drawCell();
   });
   const endDrag = () => { drag = null; if (geoDirty) { geoDirty = false; worker.postMessage({ cmd: 'geo', geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy }); ring = []; } };
   cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
@@ -581,7 +612,7 @@
   let pendingRestore = null; const hw = { compute: '', note: '', fps: 0, ft: 0, fn: 0 };
   function start() {
     if (worker) worker.terminate();
-    worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; rec = []; decades = []; decAcc = null; snap = null; lastT = 0; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true;
+    worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; rec = []; decades = []; decAcc = null; snap = null; lastT = 0; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true; tsSel = newTs(selK); tsPin = newTs(tsPin.k);
     $('avg').textContent = 'waiting for the first model month'; $('probe').textContent = ''; drawCharts();
     worker.onmessage = (e) => {
       const m = e.data;
@@ -590,7 +621,7 @@
       else if (m.type === 'ready') { hw.compute = m.compute; hw.note = m.note || ''; $('status').textContent = m.note || ''; meanDays = m.meanDays; if (m.compute !== 'gpu') $('compute').value = '0'; }
       else if (m.type === 'unstable') { paused = true; $('play').textContent = 'Run'; $('status').textContent = 'The model became numerically unstable. Press Restart.'; }
       else if (m.type === 'snap') {
-        snap = m.snap; const now = performance.now();
+        snap = m.snap; tsRecord(snap); const now = performance.now();
         { // Hovmoller rows: band-averaged zonal anomaly of the chosen field
           const f = $('hovVar').value, latC = +$('hovLat').value, a = snap[f];
           if (a) {
@@ -924,7 +955,7 @@
   let dirty = true, frame = 0;
   function tick() {
     frame++; { const t = performance.now(); if (!hw.ft) hw.ft = t; hw.fn++; if (t - hw.ft > 2000) { hw.fps = hw.fn * 1000 / (t - hw.ft); hw.ft = t; hw.fn = 0; } }
-    if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); if (selK >= 0 && frame % 30 === 0 && !(document.activeElement && /^(cellClear|tr\w+)$/.test(document.activeElement.id))) drawCell(); }
+    if (dirty || frame % 6 === 0) { renderField(); dirty = false; if (frame % 3 === 0) drawStats(); if (selK >= 0 && frame % 30 === 0 && !(document.activeElement && /^(cellClear|tr\w+|ts\w+)$/.test(document.activeElement.id))) drawCell(); }
     if (hovDirty && frame % 12 === 0) { hovDirty = false; drawHov(); }
     stepParticles(); compose(); present();
     requestAnimationFrame(tick);
@@ -949,7 +980,15 @@
         h += item(key === 'biome' ? BIOME[Math.round(x)][0] : `${Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 10 ? x.toFixed(1) : x.toFixed(2)} ${L.unit}`, name);
       }
     }
-    el.innerHTML = h + '</div><div id="prof" class="profbox"></div><p class="hint">Column under the cell, top of the air first. Air levels hold equal mass. In Blocks, "Layers" draws these as stacked blocks (colour: air -70 to 40 °C, ocean -2 to 30 °C).</p>'; $('cellClear').onclick = () => { selK = -1; sendCell(); drawCell(); };
+    el.innerHTML = h + '</div><div class="tsbar"><b>Over time</b> <select id="tsVar">' + Object.entries(TSV).map(([key, v]) => `<option value="${key}">${v[0]} (${v[1]})</option>`).join('') + '</select> <span style="color:#f59e42">— this cell</span>' + (tsPin.k >= 0 && tsPin.k !== selK ? ` <span style="color:#4fc3f7">- - pinned ${cellName(tsPin.k)}</span>` : '') + ` <button id="tsPinB" title="Keep recording this cell, then select another one: the chart shows both, to compare them">${tsPin.k === selK ? 'Unpin' : 'Pin this cell to compare'}</button> <button id="tsCsvB">Download CSV</button></div>` + '<canvas id="tsC" width="700" height="150"></canvas><div id="prof" class="profbox"></div><p class="hint">Column under the cell, top of the air first. Air levels hold equal mass. In Blocks, "Layers" draws these as stacked blocks (colour: air -70 to 40 °C, ocean -2 to 30 °C).</p>'; $('cellClear').onclick = () => { selK = -1; sendCell(); drawCell(); };
+    $('tsVar').value = tsVar; $('tsVar').onchange = () => { tsVar = $('tsVar').value; drawTs(); };
+    $('tsPinB').onclick = () => { tsPin = tsPin.k === selK ? newTs(-1) : JSON.parse(JSON.stringify(tsSel)); drawCell(); };
+    $('tsCsvB').onclick = () => {
+      const keys = Object.keys(TSV), rows = ['cell,model_year,' + keys.map(k => `${TSV[k][0]} (${TSV[k][1]})`).join(',')];
+      for (const o of [tsSel, tsPin]) if (o.k >= 0 && (o === tsSel || o.k !== tsSel.k)) o.t.forEach((t, i) => rows.push(`${cellName(o.k)},${t.toFixed(5)},` + keys.map(k => isFinite(o.v[k][i]) ? +o.v[k][i].toFixed(4) : '').join(',')));
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.join('\n')], { type: 'text/csv' })); a.download = 'cell-history.csv'; a.click();
+    };
+    drawTs();
     $('trKind').value = trUI.kind; $('trCont').checked = trUI.cont;
     $('trKind').onchange = () => { trUI.kind = $('trKind').value; }; $('trCont').onchange = () => { trUI.cont = $('trCont').checked; };
     const rel = (sea) => { if (!worker) return; worker.postMessage({ cmd: 'tracer', k: selK, sea, cont: trUI.cont, kind: +trUI.kind }); layer = sea ? 'trSea' : 'trAir'; laySel.value = layer; drawLegend(); };
