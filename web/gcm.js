@@ -709,6 +709,27 @@
         olrF[k] = o.olr; asrF[k] = S - o.swUpTop;
       }
     }
+    // Cloud radiative effect per cell for the page: at each picture one column in 24 are run again without
+    // their clouds and compared with the last radiation call; each cell keeps a mean of its last 20 or so samples.
+    const creS = F(), creL = F(), creC = new Uint16Array(n); let crePh = 0;
+    function creUpdate() {
+      if (!BAND || !radIn) return;
+      const c = radIn, cf0 = c.cf.slice();
+      c.co2 = Math.max(p.co2, 1e-6) * 280e-6; c.ch4 = Math.max(p.ch4ppm, 1e-4) * 1e-6;
+      for (let k = crePh; k < n; k += 24) {
+        const j = Math.floor(k / nlon);
+        radProfile(k, c); c.cf.fill(0);
+        c.Ts = Ts[k] + 273.15; c.Tair = TaC[k] + 273.15; c.S = sol2[k]; radSfc(c, k, j);
+        const o = radCol.column(c), w = 1 / Math.min(++creC[k], 20);
+        creS[k] += w * (asrF[k] - (c.S - o.swUpTop) - creS[k]); creL[k] += w * (o.olr - olrF[k] - creL[k]);
+      }
+      c.cf.set(cf0); crePh = (crePh + 7) % 24; // 7 steps through all 24 phases, so neighbouring columns are not always sampled together
+    }
+    function creGlobal() {
+      let w = 0, a = 0, b = 0;
+      for (let j = 0; j < nlat; j++) for (let i = 0; i < nlon; i++) { const k = j * nlon + i; if (creC[k]) { w += cosc[j]; a += cosc[j] * creS[k]; b += cosc[j] * creL[k]; } }
+      return w > 0 ? { sw: a / w, lw: b / w } : null;
+    }
     // diagnostic: the present state without clouds, against the last radiation call. Global means, W m-2
     function radCRE() {
       if (!BAND) return null;
@@ -1580,6 +1601,7 @@
       // waves: mid-level height with its zonal mean removed (and a running mean of it, which keeps the stationary part),
       // and the mid-level vertical motion
       const zed = new Float32Array(n), om = new Float32Array(n), Pa = phi[LH], Pb = phi[LH + 1], Wm = W[LH];
+      creUpdate();
       const dtz = zedT < 0 ? 0 : Math.max(0, time - zedT); netT = Math.min(netT + dtz, 365 * 86400); // net radiation: mean over the run so far, up to a year
       const wn = zedT < 0 ? 1 : dtz / Math.max(netT, 1);
       for (let k = 0; k < n; k++) netM[k] += wn * (asrF[k] - olrF[k] - netM[k]);
@@ -1609,7 +1631,7 @@
       return {
         eke, vT, eady, ue, ve, ocUp: f32(ocUp), ud: MOC ? f32(oUd) : null, vd: MOC ? f32(oVd) : null,
         biome: Float32Array.from(biome), alb: f32(albShow),
-        zed, zedM: f32(zedM), netM: f32(netM), om,
+        zed, zedM: f32(zedM), netM: f32(netM), creS: BAND ? f32(creS) : null, creL: BAND ? f32(creL) : null, cre: BAND ? creGlobal() : null, om,
         time, year: time / yearSec, bad, orb: Object.assign({}, orb), global: { Ta: gT / gW, ice: gI / gW, imbalance: gImb / gW },
         Ts: f32(Ts), Ta: f32(TaC), ul, vl, uu, vu, uc, vc, ice, z, psa, sol: f32(sol2), t500, precip: pr, q: Float32Array.from(q, x => x * 1000),
         to2: OCN ? layerField(thermoL) : null, to3: OCN ? layerField(-1) : null, depth: f32(depth), sss: OCN ? f32(Ss) : null, ocZ: OCN ? oceanSection() : null, ocean: oceanMeans(), gasF, fix: { rate: fix.rate, leak: fix.leak },

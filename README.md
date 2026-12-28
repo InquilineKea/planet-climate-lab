@@ -93,6 +93,11 @@ simplified, resolution is coarse, and runs are short.
   heat-transport chart adds a dashed line: that net radiation summed from the south pole to each
   latitude, which is the northward transport the radiation budget needs. It matches the model's
   total transport (atmosphere plus ocean) only when the climate is steady.
+- **Cloud radiative effect** (Banded radiation only): three map layers (on sunlight, on outgoing
+  heat, net) and a stats tile with the global means. At each picture one column in 24 is run again
+  without its clouds and compared with the model's last radiation call, and each cell keeps the
+  mean of its last 20 samples, so the maps take a few model weeks to fill in and mix day and night
+  samples. Simple radiation has no separate clouds in its radiation, so nothing is shown there.
 - **Tile view** (`tile.js`): double-click a cell, or "Open tile view" in the cell panel, to see it
   and its eight neighbours as a small blocky landscape, 20 x 20 columns per cell. On Modern Earth
   the relief is the 1-degree elevation data (coast at 0.5 degrees) with generated ridges on top; on

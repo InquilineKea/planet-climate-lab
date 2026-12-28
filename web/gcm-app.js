@@ -95,6 +95,9 @@
     zed: { name: 'Z500 eddy · Mid-level height minus its zonal mean (waves)', unit: 'm', min: -200, max: 200, cm: 'div', get: s => s.zed },
     zedM: { name: 'Z500 eddy, 10-day mean · Standing waves (mountains, coasts)', unit: 'm', min: -150, max: 150, cm: 'div', get: s => s.zedM },
     net: { name: 'Net radiation at the top of the atmosphere, mean of up to a year (+ gains heat, which winds and currents carry away)', unit: 'W/m²', min: -120, max: 120, cm: 'div', get: s => s.netM },
+    creN: { name: 'Cloud radiative effect, net (+ warms, − cools; needs Banded radiation)', unit: 'W/m²', min: -100, max: 100, cm: 'div', get: s => s.creS && (s.creNet || (s.creNet = Float32Array.from(s.creS, (x, k) => x + s.creL[k]))) },
+    creS: { name: 'Cloud radiative effect on sunlight (needs Banded radiation)', unit: 'W/m²', min: -150, max: 150, cm: 'div', get: s => s.creS },
+    creL: { name: 'Cloud radiative effect on outgoing heat (needs Banded radiation)', unit: 'W/m²', min: -80, max: 80, cm: 'div', get: s => s.creL },
     om: { name: 'OMEGA500 · Mid-level vertical motion (blue = rising)', unit: 'hPa/day', min: -300, max: 300, cm: 'div', get: s => s.om },
     eke: { name: 'EKE250 · Storm tracks: jet-level eddy kinetic energy', unit: 'm²/s²', min: 0, max: 400, cm: 'speed', get: s => s.eke },
     vT: { name: "v'T' · Heat carried poleward by the waves (near surface)", unit: 'K m/s', min: -60, max: 60, cm: 'div', get: s => s.vT },
@@ -937,6 +940,8 @@
       st.push([`${f(ie.SH)} S / ${f(ie.NH)} N`, 'Ice edge (last month)']);
       st.push([Math.max(...Array.from(avg.HT, Math.abs)).toFixed(2) + ' PW', 'Peak total heat transport']);
     }
+    if (snap.cre) st.push([`${snap.cre.sw.toFixed(0)} / +${snap.cre.lw.toFixed(0)} W/m²`, `Cloud radiative effect: sunlight / heat, net ${(snap.cre.sw + snap.cre.lw).toFixed(0)} (Earth about −47 / +28)`]);
+    else if (!banded()) st.push(['not computed', 'Cloud radiative effect: Simple radiation has no separate clouds; choose Banded']);
     $('stats').innerHTML = st.map(s => `<div class="stat"><b>${s[0]}</b><span>${s[1]}</span></div>`).join('');
     const yr = snap.year, d = Math.floor((yr % 1) * yearDays());
     $('clock').textContent = `Year ${Math.floor(yr)}  day ${String(d).padStart(3, '0')}  ·  ${seasonText(snap.orb)}` + (snap.orb.obl != null && (+$('oblAmp').value || $('rotRamp').checked) ? `  ·  tilt ${snap.orb.obl.toFixed(1)}°  ·  rotation ${dur(snap.orb.rotDays)}` : '');
