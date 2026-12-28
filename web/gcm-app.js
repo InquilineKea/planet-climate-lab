@@ -1191,5 +1191,5 @@
   { const m = /[#&]s=([^&]+)/.exec(location.hash); if (m) try { const s = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(m[1]))))); s.v = s.v || {}; applySettings(s); linked = true; } catch (e) { $('status').textContent = 'The settings in this link could not be read.'; } }
   if (!linked) loadPreset(presetKey);
   drawLegend(); drawCharts(); start(); tick();
-  window.__lab = { get snap() { return snap; }, get ring() { return ring; }, get avg() { return avg; }, get hist() { return hist; }, get rec() { return rec; }, get score() { return sc; }, get webgl() { return !!gl; } };
+  window.__lab = { get snap() { return snap; }, get ring() { return ring; }, get avg() { return avg; }, get hist() { return hist; }, get rec() { return rec; }, get score() { return sc; }, get webgl() { return !!gl; }, select(k) { selK = k; tsSel = newTs(k); sendCell(); drawCell(); } };
 })();

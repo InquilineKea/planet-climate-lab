@@ -246,6 +246,15 @@ simplified, resolution is coarse, and runs are short.
   surface westerlies stay weak (1 to 2 m/s zonal mean). Not rerun: Banded radiation, the other
   worlds, finer grids. `?gp={"dbgLev":1}` adds per-level zonal means and eddy fluxes to each
   snapshot (`tools/schneider/levels.py`).
+- **Rain under the star on a slow tidally locked aquaplanet** (check against Merlis and Schneider
+  2010): no fault found, nothing changed. At full sunlight the model's world is about 25 C warmer
+  than theirs (night side +8 C against about -20 C), so its air holds several times more water and
+  the rain peaks at 240 to 280 mm/day, spread smoothly over about 15 degrees around the point under
+  the star. With sunlight at 82%, which gives their temperatures (night side -23 C, 40 C under the
+  star), the peak is 55 to 77 mm/day with 30 to 40 mm/day at 10 degrees (theirs: 40 mm/day or more),
+  and rain exceeds evaporation out to about 30 degrees (theirs: 15). The night side freezes over in
+  that run; their model has no sea ice. Left as is: the one cell under the star where the winds meet
+  is 5 to 9 C warmer than its neighbours, because the calm there slows evaporation.
 - **Energy over terrain**: terrain narrows the faces between cells (thin walls), but the wind at a
   narrowed face was still turned by the Coriolis force, slowed by drag and counted as kinetic energy
   as if the whole face were open. Slowing it then released heat that had never been taken from the

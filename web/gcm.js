@@ -1640,7 +1640,7 @@
               for (let i = 0; i < nlon; i++) { const vv = 0.5 * (v[l][r + i] + v[l][r + nlon + i]) - mv; a += vv * (th[l][r + i] - mt); b += vv * (u[l][r + i] - mu); c += vv * vv; }
               zt.push(mt); zu.push(mu); zvt.push(a / nlon); zuv.push(b / nlon); zvv.push(c / nlon); }
             o.th.push(zt); o.vT.push(zvt); o.uv.push(zuv); o.vv.push(zvv); o.u.push(zu); }
-          o.v2 = Array.from(v[2]).slice(0, n); o.t6 = Array.from(th[6]); return o; })() : null,
+          o.v2 = Array.from(v[2]).slice(0, n); o.t6 = Array.from(th[6]); o.ev = Array.from(evap, x => x * 86400); return o; })() : null,
         eke, vT, eady, ue, ve, ocUp: f32(ocUp), ud: MOC ? f32(oUd) : null, vd: MOC ? f32(oVd) : null,
         biome: Float32Array.from(biome), alb: f32(albShow),
         zed, zedM: f32(zedM), netM: f32(netM), creS: BAND ? f32(creS) : null, creL: BAND ? f32(creL) : null, cre: BAND ? creGlobal() : null, om,
