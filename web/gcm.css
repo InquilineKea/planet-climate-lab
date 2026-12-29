@@ -21,7 +21,7 @@ label input[type=range], label select { grid-column:1 / -1; width:100%; }
 label output { color:var(--mute); font-variant-numeric:tabular-nums; }
 label.chk { display:inline-flex; align-items:center; gap:4px; margin:0; }
 select, button { font:inherit; padding:4px 8px; border:1px solid var(--line); border-radius:6px; background:#1b2735; color:var(--ink); }
-select { width:100%; } #layer { width:auto; }
+select { width:100%; } #layer { width:auto; max-width:100%; }
 button { cursor:pointer; } button:hover { border-color:#3a4d64; }
 button.primary { background:var(--accent); border-color:var(--accent); color:#04121f; font-weight:600; min-width:70px; }
 .row { display:flex; align-items:center; gap:8px; } .row.wrap { flex-wrap:wrap; margin-bottom:8px; } #left .row { flex-wrap:wrap; }
