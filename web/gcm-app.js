@@ -670,7 +670,7 @@
   }
   function start() {
     if (worker) worker.terminate();
-    worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; rec = []; decades = []; decAcc = null; snap = null; lastT = 0; rate = 0; hw.compute = ''; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true; tsSel = newTs(selK); tsPin = newTs(tsPin.k);
+    worker = new Worker('gcm-worker.js?v=titan-fix-20261229'); ring = []; avg = null; hist = []; rec = []; decades = []; decAcc = null; snap = null; lastT = 0; rate = 0; hw.compute = ''; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true; tsSel = newTs(selK); tsPin = newTs(tsPin.k);
     $('avg').textContent = 'Waiting for the first model steps…'; $('probe').textContent = ''; $('status').textContent = retryNote; drawCharts();
     worker.onerror = (e) => { const msg = 'Calculation stopped: ' + (e.message || 'worker error'); if (hw.compute === 'gpu' && retryOnCpu(msg)) return; paused = true; $('play').textContent = 'Run'; $('status').textContent = msg + '. Press Restart to try again.'; };
     worker.onmessage = (e) => {

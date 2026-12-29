@@ -1,4 +1,4 @@
-importScripts('model.js', 'rad-coef.js', 'rad.js', 'gcm.js', 'gpu-dyn.js');
+importScripts('model.js', 'rad-coef.js', 'rad.js', 'gcm.js?v=titan-fix-20261229', 'gpu-dyn.js?v=titan-fix-20261229');
 let gcm = null, token = 0, paused = false, stepsPerPost = 30, delay = 0, lastMeanDay = 0, daysDone = 0;
 let MEAN_DAYS = 30, lastPreviewDay = -Infinity;
 let gpu = null, gpuDevice = null, busy = false, pending = []; // gpu: WebGPU driver for this run, or null to step on the CPU
