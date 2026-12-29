@@ -217,6 +217,7 @@ const rSw: u32 = ${2 * NL * n}u; const rL0: u32 = ${(2 * NL + 1) * n}u; const rK
 fn satTop(sg: f32) -> f32 { let s0 = PP[${PN.indexOf("stratRH")}]; return s0 + (1.0 - s0) * clamp((sg - 0.1) / 0.2, 0.0, 1.0); }
 fn satIce(T: f32) -> f32 { if (T >= 273.16 || PP[${PN.indexOf("iceSat")}] <= 0.0) { return 1.0; } return 1.0 - min(1.0, (273.16 - T) / 20.0) * (1.0 - exp(-0.0098 * (273.16 - T))); }
 fn qsat(T: f32, p: f32) -> f32 {
+  if (T <= 50.0) { return 0.0; }
   let es = 610.78 * exp(min(17.27 * (T - 273.15) / (T - 35.85), 80.0));
   return min(0.3, ${fl(d.EPS)} * es / max(p - ${fl(1 - d.EPS)} * es, 1.0));
 }
@@ -375,7 +376,7 @@ ${BAND ? `    for (var l = 0u; l < NL; l++) { cT[l] += RD[l * N + k] * dt; }
     SF[fW + k] = clamp(SF[fW + k] + dt * (Pk - ev + evS) - fall + m, 0.0, soilMax);
   }
   SF[fP + k] += pe * (Pk - SF[fP + k]); SF[fEv + k] += pe * (ev - SF[fEv + k]);
-  let rh = min(1.0, qq / qs);
+  let rh = select(0.0, min(1.0, qq / max(qs, 1.0e-30)), qs > 1.0e-30);
   ${BAND ? '//' : ''} SF[fCl + k] += 0.02 * (min(1.0, max(0.0, (rh - 0.6) / 0.4) * 0.6 + min(1.0, Pk * 86400.0 / 12.0) * 0.7) - SF[fCl + k]);
   let st = chFac * ws * (1.0 - iceF);
   SF[fTx + k] = st * uc; SF[fTy + k] = st * vc;
@@ -440,6 +441,7 @@ ${A('sTau', NR)} ${A('sG', NR)} ${A('Rdir', NR)} ${A('Ttot', NR)} ${A('Rdif', NR
 fn satTop(sg: f32) -> f32 { let s0 = PP[${PN.indexOf("stratRH")}]; return s0 + (1.0 - s0) * clamp((sg - 0.1) / 0.2, 0.0, 1.0); }
 fn satIce(T: f32) -> f32 { if (T >= 273.16 || PP[${PN.indexOf("iceSat")}] <= 0.0) { return 1.0; } return 1.0 - min(1.0, (273.16 - T) / 20.0) * (1.0 - exp(-0.0098 * (273.16 - T))); }
 fn qsat(T: f32, p: f32) -> f32 {
+  if (T <= 50.0) { return 0.0; }
   let es = 610.78 * exp(min(17.27 * (T - 273.15) / (T - 35.85), 80.0));
   return min(0.3, ${fl(d.EPS)} * es / max(p - ${fl(1 - d.EPS)} * es, 1.0));
 }
@@ -505,7 +507,7 @@ var<private> PP_PS: f32;
   var tot = 1.0; var Tprev = 0.0;
   let cLow = clamp(cldLow + cldStab * (S[oT + u32(cldLev) * N + k] - ts - cldLts), 0.05, cldMax);
   for (var l = 0u; l < NL; l++) {
-    let sg = C[cSig + l]; let T0 = S[oT + l * N + k] * C[cPI + l]; let qs = qsat(T0, sg * PS); let qv = S[oQ + l * N + k]; let rh = qv / (qs * satIce(T0) * satTop(sg));
+    let sg = C[cSig + l]; let T0 = S[oT + l * N + k] * C[cPI + l]; let qs = qsat(T0, sg * PS); let qv = S[oQ + l * N + k]; let rh = select(0.0, qv / max(qs * satIce(T0) * satTop(sg), 1.0e-30), qs > 1.0e-30);
     var c = 0.0;
     if (sg > 0.12) {
       let x = 1.0 - sqrt(1.0 - clamp((rh - cldRH) / (1.0 - cldRH), 0.0, 1.0)); let la = select(l - 1u, 0u, l == 0u);

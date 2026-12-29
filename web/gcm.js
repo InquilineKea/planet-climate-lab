@@ -166,7 +166,7 @@
     const PIC0 = Math.pow(0.25, KAP), PIC1 = Math.pow(0.75, KAP);
     // below freezing, vapour condenses on ice, which saturates at a lower humidity than liquid water: this is the ratio of the two
     const satIce = (T) => T >= 273.16 || !(p.iceSat > 0) ? 1 : 1 - Math.min(1, (273.16 - T) / 20) * (1 - Math.exp(-0.0098 * (273.16 - T)));
-    const qsat = (T, pp) => { const es = 610.78 * Math.exp(17.27 * (T - 273.15) / (T - 35.85)); return Math.min(0.3, EPS * es / Math.max(pp - (1 - EPS) * es, 1)); };
+    const qsat = (T, pp) => { if (T <= 50) return 0; /* cryogenic limit: water is effectively frozen out; avoid the empirical formula's pole */ const es = 610.78 * Math.exp(17.27 * (T - 273.15) / (T - 35.85)); return Math.min(0.3, EPS * es / Math.max(pp - (1 - EPS) * es, 1)); };
     p.cExt *= GASC;
     const CT = Math.min(p.ClTop, 0.5 * p.Cl), CD = p.Cl - CT;
     const NL = Math.max(2, 2 * Math.round(p.nlev / 2)), NB = NL - 1, CLASSIC = NL === 2;
@@ -691,7 +691,7 @@
         let tot = 1; radProfile(k, c);
         const cLow = Math.min(p.cldMax, Math.max(0.05, p.cldLow + p.cldStab * (th[cldLev][k] - ts - p.cldLts)));
         for (let l = 0; l < NL; l++) {
-          const Tl_ = th[l][k] * PI[l], qs = qsat(Tl_, sig[l] * PS), rh = qL[l][k] / (qs * satIce(Tl_) * satTop[l]);
+          const Tl_ = th[l][k] * PI[l], qs = qsat(Tl_, sig[l] * PS), rh = qs > 1e-30 ? qL[l][k] / Math.max(qs * satIce(Tl_) * satTop[l], 1e-30) : 0;
           let cf = 0;
           if (sig[l] > 0.12) {
             const x = 1 - Math.sqrt(1 - Math.min(1, Math.max(0, (rh - p.cldRH) / (1 - p.cldRH)))), up = Math.min(1, Math.max(0, 0.5 * (wBar[l][k] + wBar[l ? l - 1 : 0][k]) * wSc)), c0 = sig[l] > 0.75 ? cLow : p.cldBack;
@@ -917,7 +917,7 @@
             Wsoil[k] = Math.min(p.soilMax, Math.max(0, Wsoil[k] + dt * (P - ev + evS) - fall + m));
           }
           precip[k] += pe * (P - precip[k]); evap[k] += pe * (ev - evap[k]);
-          const rh = Math.min(1, qq / qs);
+          const rh = qs > 1e-30 ? Math.min(1, qq / qs) : 0;
           if (BAND) cloud[k] = cldTot[k]; else cloud[k] += 0.02 * (Math.min(1, Math.max(0, (rh - 0.6) / 0.4) * 0.6 + Math.min(1, P * 86400 / 12) * 0.7) - cloud[k]);
           const st = RHO_A * p.Cd * ws * (1 - iceF);
           taux[k] = st * uc; tauy[k] = st * vc;
@@ -1599,7 +1599,7 @@
         z[k] = p.cExt * p.cExt * eta[k] / G; psa[k] = p.cExt * p.cExt * eta[k] * RHO_A / 100; pr[k] = precip[k] * 86400;
         t500[k] = (CLASSIC ? 0.5 * (th[0][k] + th[1][k]) : wLo[LH] * th[LH + 1][k] + wHi[LH] * th[LH][k]) * PIM - 273.15;
         gT += TaC[k] * cosc[j]; gW += cosc[j]; gI += (ice[k] > 0 ? 1 : 0) * cosc[j]; gImb += (asrF[k] - olrF[k]) * cosc[j];
-        if (!(TaC[k] > -273 && TaC[k] < 400)) bad = true;
+        if (!(TaC[k] > -273 && TaC[k] < 400) || ![Ts[k], precip[k], cloud[k], q[k], ul[k], vl[k], uu[k], vu[k], asrF[k], olrF[k]].every(Number.isFinite)) bad = true;
       }
       // waves: mid-level height with its zonal mean removed (and a running mean of it, which keeps the stationary part),
       // and the mid-level vertical motion
@@ -1873,7 +1873,7 @@
       for (let l = NL - 1; l >= 0; l--) {
         const [T, qv, qs] = colAir(k, l), pm = sig[l] * PS;
         z += RD * (isFinite(Tlow) ? 0.5 * (T + Tlow) : T) / G * Math.log(pLow / pm); pLow = pm; Tlow = T;
-        lev.unshift({ p: pm / 100, z: z / 1000, T: T - 273.15, q: qv * 1000, rh: CLASSIC && l !== NB ? NaN : 100 * qv / qs, u: 0.5 * (u[l][k] + u[l][ip]), v: 0.5 * (v[l][k] + v[l][k + nlon]), tr: tr.on && tr.relA > 0 ? trA[l][k] : null });
+        lev.unshift({ p: pm / 100, z: z / 1000, T: T - 273.15, q: qv * 1000, rh: (CLASSIC && l !== NB) || !(qs > 1e-30) ? NaN : 100 * qv / qs, u: 0.5 * (u[l][k] + u[l][ip]), v: 0.5 * (v[l][k] + v[l][k + nlon]), tr: tr.on && tr.relA > 0 ? trA[l][k] : null });
       }
       const o = { k, j, levels: lev, Ts: Ts[k], Ta: TaC[k], land: geo[k] === LAND };
       if (geo[k] === LAND) o.soil = { top: Tl[k], deep: Td[k], snow: snow[k], water: Wsoil[k] / p.soilMax, ice: iceH[k] };

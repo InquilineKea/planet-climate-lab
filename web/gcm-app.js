@@ -587,7 +587,7 @@
       startTa: coldStart ? coldStart.Ta : null, startIce: coldStart ? coldStart.ice : 0 };
   }
   const dur = (d) => d < 2 ? (d * 24).toFixed(1) + ' h' : d < 1000 ? d.toFixed(d < 20 ? 1 : 0) + ' d' : (d / 365).toFixed(1) + ' yr';
-  Object.assign(fmt, { radius: (v) => (+v).toFixed(2), gravity: (v) => (+v).toFixed(2), rot: () => $('locked').checked ? 'locked' : dur(rotDays()), year: () => dur(yearDays()),
+  Object.assign(fmt, { radius: (v) => (+v).toFixed(3), gravity: (v) => (+v).toFixed(3), rot: () => $('locked').checked ? 'locked' : dur(rotDays()), year: () => dur(yearDays()),
     ecc: (v) => (+v).toFixed(2), psurf: (v) => Math.pow(2, +v).toFixed(+v < -3 ? 3 : 2), land: (v) => v + '%', geo: (v) => (+v).toFixed(2), peri: (v) => v + '°' });
   let coldStart = null;
   $('init').addEventListener('change', () => { coldStart = null; });
@@ -660,19 +660,26 @@
   $('restart').onclick = () => { paused = false; $('play').textContent = 'Pause'; start(); };
 
   // ---- worker --------------------------------------------------------------------------------
-  let worker = null, lastT = 0, lastModelT = 0, rate = 0, hov = [], hovDirty = true;
+  let worker = null, lastT = 0, lastModelT = 0, rate = 0, hov = [], hovDirty = true, forceCpu = false, retryNote = '';
   const HOVMAX = 220;
   let pendingRestore = null; const hw = { compute: '', note: '', fps: 0, ft: 0, fn: 0 };
+  function retryOnCpu(reason) {
+    if (forceCpu || presetKey !== 'titan') return false;
+    forceCpu = true; retryNote = reason + ' Restarting Titan with the 64-bit CPU reference core.';
+    $('compute').value = '0'; paused = false; $('play').textContent = 'Pause'; start(); return true;
+  }
   function start() {
     if (worker) worker.terminate();
-    worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; rec = []; decades = []; decAcc = null; snap = null; lastT = 0; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true; tsSel = newTs(selK); tsPin = newTs(tsPin.k);
-    $('avg').textContent = 'waiting for the first model month'; $('probe').textContent = ''; drawCharts();
+    worker = new Worker('gcm-worker.js'); ring = []; avg = null; hist = []; rec = []; decades = []; decAcc = null; snap = null; lastT = 0; rate = 0; hw.compute = ''; seas = new Array(12).fill(null); meanDays = 30; hov = []; hovDirty = true; tsSel = newTs(selK); tsPin = newTs(tsPin.k);
+    $('avg').textContent = 'Waiting for the first model steps…'; $('probe').textContent = ''; $('status').textContent = retryNote; drawCharts();
+    worker.onerror = (e) => { const msg = 'Calculation stopped: ' + (e.message || 'worker error'); if (hw.compute === 'gpu' && retryOnCpu(msg)) return; paused = true; $('play').textContent = 'Run'; $('status').textContent = msg + '. Press Restart to try again.'; };
     worker.onmessage = (e) => {
       const m = e.data;
-      if (m.type === 'status') $('status').textContent = m.text;
+      if (m.type === 'status') $('status').textContent = retryNote || m.text;
+      else if (m.type === 'gpu-failed') { if (retryOnCpu(m.text)) return; paused = true; $('play').textContent = 'Run'; $('status').textContent = m.text + ' Switch Compute to CPU.'; }
       else if (m.type === 'dump') saveRun(m.dump);
-      else if (m.type === 'ready') { hw.compute = m.compute; hw.note = m.note || ''; $('status').textContent = m.note || ''; meanDays = m.meanDays; if (m.compute !== 'gpu') $('compute').value = '0'; }
-      else if (m.type === 'unstable') { paused = true; $('play').textContent = 'Run'; $('status').textContent = 'The model became numerically unstable. Press Restart.'; }
+      else if (m.type === 'ready') { hw.compute = m.compute; hw.note = retryNote || m.note || ''; $('status').textContent = hw.note; meanDays = m.meanDays; if (m.compute !== 'gpu') { $('compute').value = '0'; if (m.note) forceCpu = true; } }
+      else if (m.type === 'unstable') { if (hw.compute === 'gpu' && retryOnCpu('GPU numerical instability.')) return; paused = true; $('play').textContent = 'Run'; $('status').textContent = 'The model became numerically unstable; last valid fields retained. Press Restart.'; }
       else if (m.type === 'snap') {
         snap = m.snap; tsRecord(snap); if (tile) tile.update(); const now = performance.now();
         { // Hovmoller rows: band-averaged zonal anomaly of the chosen field
@@ -689,6 +696,8 @@
         if (!lastT) { lastT = now; lastModelT = snap.time; }
         else if (now - lastT > 1500) { rate = (snap.time - lastModelT) / 86400 / ((now - lastT) / 1000); lastT = now; lastModelT = snap.time; }
         dirty = true;
+      } else if (m.type === 'preview') {
+        if (!ring.length && m.means.days > 0) { average([m.means], true); drawCharts(); }
       } else if (m.type === 'means') {
         const perYr = Math.max(1, Math.round(yearDays() / meanDays)), cap = perYr * +$('avgWin').value;
         ring.push(m.means); while (ring.length > cap) ring.shift();
@@ -699,7 +708,7 @@
       }
     };
     worker.postMessage({ cmd: 'init', params: Object.assign(params(), QS.get('topo') === '0' ? { topoDyn: 0 } : {}), // ?topo=0: terrain only changes drag, rain and temperature
-      geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy, spinYears: 30, paused, gpu: USE_GPU, restore: pendingRestore });
+      geo, elev, bathy: $('bathy').value === 'flat' ? null : bathy, spinYears: 30, paused, gpu: USE_GPU && !forceCpu, restore: pendingRestore });
     pendingRestore = null; if (selK >= 0) worker.postMessage({ cmd: 'cell', k: selK });
     worker.postMessage(Object.assign({ cmd: 'speed' }, SPEED[speed]));
   }
@@ -746,10 +755,11 @@
     return { rain: sl / sw, efe, th: nei > 2 ? -H[je] * 1e15 / (2 * Math.PI * a * a * nei) * 180 / Math.PI : NaN };
   }
   const AKEYS = ['zTa', 'zTs', 'zIce', 'zU0', 'zU1', 'zT0', 'zT1', 'zP', 'zE', 'zASR', 'zOLR', 'psi', 'HA', 'HO', 'HT', 'HOd', 'HOl', 'HOm', 'HOa'];
-  function average() {
-    if (!ring.length) { avg = null; sc = null; return; }
-    avg = { lat: ring[0].lat, latE: ring[0].latE, n: ring.length, last: ring[ring.length - 1] };
-    for (const k of AKEYS) { const o = new Float64Array(ring[0][k].length); for (const m of ring) for (let j = 0; j < o.length; j++) o[j] += m[k][j] / ring.length; avg[k] = o; }
+  function average(samples = ring, provisional = false) {
+    if (!samples.length) { avg = null; sc = null; return; }
+    avg = { lat: samples[0].lat, latE: samples[0].latE, n: samples.length, last: samples[samples.length - 1], provisional };
+    for (const k of AKEYS) { const o = new Float64Array(samples[0][k].length); for (const m of samples) for (let j = 0; j < o.length; j++) o[j] += m[k][j] / samples.length; avg[k] = o; }
+    if (provisional) { sc = null; $('avg').textContent = `Provisional mean of ${samples[0].days.toFixed(2)} model days; full seasonal interval requires ${meanDays.toFixed(1)} days.`; return; }
     scoreRun();
     $('avg').textContent = Math.abs(meanDays - 30.4) < 1 ? ring.length > 24 ? `mean of last ${(ring.length / 12).toFixed(1)} years` : `mean of last ${ring.length} month${ring.length > 1 ? 's' : ''}` : `mean of last ${ring.length} × ${+meanDays.toFixed(1)} days`;
   }
@@ -988,14 +998,14 @@
     else if (!banded()) st.push(['not computed', 'Cloud radiative effect: Simple radiation has no separate clouds; choose Banded']);
     $('stats').innerHTML = st.map(s => `<div class="stat"><b>${s[0]}</b><span>${s[1]}</span></div>`).join('');
     const yr = snap.year, d = Math.floor((yr % 1) * yearDays());
-    $('clock').textContent = `Year ${Math.floor(yr)}  day ${String(d).padStart(3, '0')}  ·  ${seasonText(snap.orb)}` + (snap.orb.obl != null && (+$('oblAmp').value || $('rotRamp').checked) ? `  ·  tilt ${snap.orb.obl.toFixed(1)}°  ·  rotation ${dur(snap.orb.rotDays)}` : '');
-    $('rate').textContent = paused ? 'paused' : `${rate.toFixed(1)} model days/s`;
+    $('clock').textContent = `Year ${Math.floor(yr)}  day ${String(d).padStart(3, '0')}  ·  ${snap.time < 86400 ? (snap.time / 3600).toFixed(1) + ' model hours elapsed · ' : ''}${seasonText(snap.orb)}` + (snap.orb.obl != null && (+$('oblAmp').value || $('rotRamp').checked) ? `  ·  tilt ${snap.orb.obl.toFixed(1)}°  ·  rotation ${dur(snap.orb.rotDays)}` : '');
+    $('rate').textContent = paused ? 'paused' : `${rate < 0.1 ? rate.toFixed(3) : rate.toFixed(1)} model days/s`;
   }
 
   // ---- export ----------------------------------------------------------------------------------
   function download(name, text, type) { const a = document.createElement('a'); a.href = typeof text === 'string' && text.startsWith('data:') ? text : URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); }
   $('csv').onclick = () => {
-    if (!avg) { $('status').textContent = 'Zonal means are available after the first model month.'; return; }
+    if (!avg || avg.provisional) { $('status').textContent = 'Full zonal means are available after the first averaging interval; the visible preview is provisional.'; return; }
     const rows = ['lat,Tair_C,Tsfc_C,ice_frac,u250_ms,u750_ms,T250_K,T750_K,precip_mmday,evap_mmday,ASR_Wm2,OLR_Wm2'];
     avg.lat.forEach((l, j) => rows.push([l, avg.zTa[j], avg.zTs[j], avg.zIce[j], avg.zU0[j], avg.zU1[j], avg.zT0[j], avg.zT1[j], avg.zP[j], avg.zE[j], avg.zASR[j], avg.zOLR[j]].map(v => +(+v).toFixed(4)).join(',')));
     rows.push('', 'lat_edge,psi500_1e9kgs,H_atm_PW,H_ocean_PW,H_total_PW');
@@ -1026,7 +1036,7 @@
     download(`climate_${presetKey}_decades.json`, JSON.stringify({ preset: presetKey, params: params(), lat: avg ? Array.from(avg.lat) : null, lat_edge: avg ? Array.from(avg.latE) : null,
       units: { zTa: 'C', zTs: 'C', zIce: 'fraction', zU0: 'm/s (250 hPa)', zU1: 'm/s (750 hPa)', zP: 'mm/day', zE: 'mm/day', zASR: 'W/m2', zOLR: 'W/m2', psi: '1e9 kg/s', HA: 'PW', HO: 'PW', HT: 'PW' }, decades }), 'application/json');
   };
-  $('avgWin').onchange = () => { average(); drawCharts(); };
+  $('avgWin').onchange = () => { if (ring.length) average(); drawCharts(); };
   $('png').onclick = () => download(`climate_${presetKey}.png`, cv.toDataURL('image/png'));
 
   // ---- main loop -------------------------------------------------------------------------------
@@ -1147,8 +1157,8 @@
   };
   $('hold').onclick = () => {
     if (!snap) return;
-    ref = { snap, avg, label: `${presets[presetKey] ? presets[presetKey].name : 'custom map'}, year ${snap.year.toFixed(1)}` };
-    $('cmpNote').textContent = `Reference: ${ref.label}${avg ? '' : ' (no zonal means yet, so the charts have no dashed line)'}. Change settings or the world; the charts show it dashed and a stats tile gives the temperature difference.`; $('cmpDiff').disabled = false; drawCharts();
+    ref = { snap, avg: avg && !avg.provisional ? avg : null, label: `${presets[presetKey] ? presets[presetKey].name : 'custom map'}, year ${snap.year.toFixed(1)}` };
+    $('cmpNote').textContent = `Reference: ${ref.label}${ref.avg ? '' : ' (no completed zonal means yet, so the charts have no dashed line)'}. Change settings or the world; the charts show it dashed and a stats tile gives the temperature difference.`; $('cmpDiff').disabled = false; drawCharts();
   };
   $('unhold').onclick = () => { ref = null; $('cmpDiff').checked = false; $('cmpDiff').disabled = true; $('cmpNote').textContent = ''; drawLegend(); drawCharts(); dirty = true; };
   $('cmpDiff').onchange = () => { drawLegend(); dirty = true; };

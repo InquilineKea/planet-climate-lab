@@ -49,8 +49,8 @@
     <p id="terrNote" class="hint"></p>
     <p class="hint">Generated terrain replaces the current map. Land cover sets the sea level. The sea floor decides how many ocean layers each column has (layer "Sea-floor depth").</p>
     <h2>Planet</h2>
-    <label>Radius (Earth = 1) <output id="radiusO"></output><input type="range" id="radius" min="0.3" max="2.5" step="0.01" value="1"></label>
-    <label>Surface gravity (g) <output id="gravityO"></output><input type="range" id="gravity" min="0.2" max="3" step="0.01" value="1"></label>
+    <label>Radius (Earth = 1) <output id="radiusO"></output><input type="range" id="radius" min="0.3" max="2.5" step="0.001" value="1"></label>
+    <label>Surface gravity (g) <output id="gravityO"></output><input type="range" id="gravity" min="0.1" max="3" step="0.001" value="1"></label>
     <label>Rotation period <output id="rotO"></output><input type="range" id="rot" min="-2" max="8" step="0.001" value="0"></label>
     <label class="chk"><input type="checkbox" id="locked"> Tidally locked (one side always faces the star)</label>
     <label class="chk" title="Let the planet's spin change while the model runs: the rotation period moves from the value above to the value below over the chosen number of years. Changing it restarts the run"><input type="checkbox" id="rotRamp"> Rotation drifts during the run</label>
@@ -83,8 +83,8 @@
     <label class="chk" title="Vegetation zones are diagnosed from each land cell's running climate. With this on, their albedo (dark forest, bright desert) feeds back on the climate. Changing it restarts the run"><input type="checkbox" id="veg" checked> Biome albedo feedback</label>
     <label title="The gas that makes up most of the atmosphere. It sets the heat capacity and gas constant (lapse rate, scale height, wave speeds) and the Rayleigh scattering. Its own greenhouse absorption is not included: set CO₂ with the CO₂ slider.">Background gas
       <select id="gas"><option value="air" selected>Air (N₂/O₂): cp 1004, R 287 J/kg/K</option><option value="n2">N₂: cp 1040, R 297</option><option value="co2">CO₂: cp 844, R 189, scatters 2.6× air</option><option value="h2">H₂: cp 14300, R 4124, scatters 0.23× air</option><option value="he">H₂/He (85/15 by number): cp 12000, R 3600</option></select></label>
-    <label>Stellar flux (% of Earth's) <output id="solarO"></output><input type="range" id="solar" min="0" max="200" step="0.5" value="100"></label>
-    <label>Obliquity (°) <output id="oblO"></output><input type="range" id="obl" min="0" max="90" step="0.5" value="23.5"></label>
+    <label>Stellar flux (% of Earth's) <output id="solarO"></output><input type="range" id="solar" min="0" max="200" step="0.1" value="100"></label>
+    <label>Obliquity (°) <output id="oblO"></output><input type="range" id="obl" min="0" max="90" step="0.1" value="23.5"></label>
     <label>Deep-ocean heat transport (×) <output id="ohtO"></output><input type="range" id="oht" min="0" max="2" step="0.05" value="1"></label>
     <label>Ocean layers
       <select id="ocLayers"><option value="1">1: mixed layer only</option><option value="3" selected>3: mixed layer, thermocline, deep</option><option value="6">6 layers</option><option value="10">10 layers</option><option value="16">16 layers</option></select></label>
